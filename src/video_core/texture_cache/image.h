@@ -103,6 +103,14 @@ struct Image : public Common::LRUNode<> {
         return backing->image.image;
     }
 
+    vk::DeviceSize SizeBytes() const {
+        vk::DeviceSize sum = 0;
+        for (const auto& bi : backing_images) {
+            sum += bi.image.size_bytes;
+        }
+        return sum;
+    }
+
     bool IsUntracked() {
         return track_addr == 0 || track_addr_end == 0;
     }

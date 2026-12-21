@@ -679,14 +679,16 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .memoryTypeIndex = arena_memory_type_index,
     };
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
-    auto& allocation =
-        arena_allocations.emplace_back(
-            ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
-    for (const auto& range : bind_ranges) {
-        allocation.ranges.push_back(range);
+    if (VramReclaim::Enabled(VramReclaim::Arena)) {
+        auto& allocation =
+            arena_allocations.emplace_back(
+                ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
+        for (const auto& range : bind_ranges) {
+            allocation.ranges.push_back(range);
+        }
+        VramReclaim::arena_bytes.fetch_add(alloc_info.allocationSize, std::memory_order_relaxed);
+        VramReclaim::arena_allocations.fetch_add(1, std::memory_order_relaxed);
     }
-    VramReclaim::arena_bytes.fetch_add(alloc_info.allocationSize, std::memory_order_relaxed);
-    VramReclaim::arena_allocations.fetch_add(1, std::memory_order_relaxed);
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =

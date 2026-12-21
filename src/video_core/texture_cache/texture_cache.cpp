@@ -2450,6 +2450,7 @@ void TextureCache::RefreshImage(Image& image) {
         }
         image.hash = hash;
     }
+    image.gpu_hash = 0;
 
     const u32 num_layers = image.info.resources.layers;
     const u32 num_mips = image.info.resources.levels;
@@ -2661,7 +2662,7 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
     if (image.track_addr == image.track_addr_end) {
         // This image spans only 2 pages and both are modified,
         // but the image itself was not directly affected.
-        // Cehck its hash later.
+        // Check its hash later.
         MarkAsMaybeDirty(image_id, image);
     }
 }
@@ -2680,7 +2681,7 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
     if (image.track_addr == image.track_addr_end) {
         // This image spans only 2 pages and both are modified,
         // but the image itself was not directly affected.
-        // Cehck its hash later.
+        // Check its hash later.
         MarkAsMaybeDirty(image_id, image);
     }
     tracker.UpdatePageWatchers(addr, size, PageOp::Untrack);
@@ -2703,12 +2704,12 @@ void TextureCache::MarkDirtyIfEdgesModified(Image& image) {
     }
 }
 
-// nhlport: the tiled download-back path must never touch layered arrays (the 8-layer jersey
-// crest arrays the texture-override / array-blanking feature depends on), nor any image whose
-// content hash is an override or blank target. Re-hashing / re-uploading one of these would move
-// its layer hashes out of the blank set (failure modes 1-2 in the review). These images are only
-// skipped, never downloaded.
-static bool CanReclaimDownload(const Image& image) {
+// nhlport: neither the tiled download-back path nor the superseded free may touch layered arrays
+// (the 8-layer jersey crest arrays the texture-override / array-blanking feature depends on), nor
+// any image whose content hash is an override or blank target. Re-hashing / re-uploading one of
+// these would move its layer hashes out of the blank set (failure modes 1-2 in the review). These
+// images are only skipped, never downloaded or reclaimed.
+static bool CanReclaimImage(const Image& image) {
     if (image.info.resources.layers > 1) {
         return false;
     }
@@ -2761,11 +2762,11 @@ void TextureCache::GarbageCollectImages() {
         if (download && (!pressured || !image.CanBeDownloaded())) {
             return false;
         }
-        if (download && !CanReclaimDownload(image)) {
+        if (download && !CanReclaimImage(image)) {
             return false;
         }
         --num_deletions;
-        memory_usage -= Common::AlignUp(image.info.guest_size, 1024);
+        memory_usage -= Common::AlignUp(image.SizeBytes(), 1024);
         image.flags |= ImageFlagBits::Collected;
         const auto image_id = slot_images.GetSlotId(image);
         if (download) {
@@ -2940,7 +2941,7 @@ void TextureCache::ReclaimGpuImages() {
     u32 checks = RECLAIM_CHECKS_PER_PASS;
     image_lru_cache.ForEachItemBelow(gc_tick - SUPERSEDED_IDLE_TICKS, [&](Image& image) -> bool {
         if (!image.SafeToDownload() || !image.info.IsTiled() || image.binding.is_bound ||
-            image.binding.is_target ||
+            image.binding.is_target || !CanReclaimImage(image) ||
             True(image.flags & ImageFlagBits::Collected) ||
             (image.reclaim_check_tick != 0 &&
              gc_tick - image.reclaim_check_tick < RECLAIM_RECHECK_TICKS)) {
