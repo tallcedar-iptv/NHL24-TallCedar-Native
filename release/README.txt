@@ -20,8 +20,9 @@ DLSS (RTX 20/30/40/50 cards): nvngx_dlss.dll and bbport_dlss.dll must stay next 
 quality mode and the output size in the launcher. The frame rate cap (60/90/120/144) and PS4 Pro mode
 (experimental) are also set in the launcher.
 
-Source, documentation and issues: combined fork (HajDEO/nhl24pc v0.9.5 + hilals/nhl24pc v1.0.2 +
-VRAM reclaim); upstream: https://github.com/HajDEO/nhl24pc and https://github.com/hilals/nhl24pc
+Source, documentation and issues: Tallcedar-native build (HajDEO/nhl24pc v0.9.5 + hilals/nhl24pc v1.0.2 +
+VRAM reclaim); fork: https://github.com/tallcedar-iptv/OT-NHL24-Memfix-Utah; upstream:
+https://github.com/HajDEO/nhl24pc and https://github.com/hilals/nhl24pc
 
 Slovensky: spustite launcher.exe, cez "Install PKG" vyberte PKG základnej hry NHL 24 v01.00 (update 1.60
 môžete potom nainštalovať rovnako, podporovaná je verzia hry 1.00 aj 1.60), hra sa

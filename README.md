@@ -1,7 +1,7 @@
-# NHL 24 PC — combined emulator fork (HajDEO + VRAM reclaim + hilals)
+# NHL 24 PC — Tallcedar-native build (HajDEO + VRAM reclaim + hilals)
 
-A native Windows emulator build for **NHL 24 (CUSA37933)**, combining three lines of work into one
-"peak options" build so nothing is lost:
+A native Windows emulator build for **NHL 24 (CUSA37933)** that brings together three lines of work
+into one "peak options" build so nothing is lost:
 
 | Source | What it contributes |
 |---|---|
@@ -44,9 +44,8 @@ The emulator looks for `user\` next to `nhl24.exe` (on Windows it ignores `NHLPO
 
 1. Point `user\game_path.txt` at your game's `eboot.bin`. The path must **not contain spaces**
    (e.g. `S:\NHL24\game\eboot.bin` — copy the game to a plain-letter path if needed).
-2. Put the combined `user\patches\nhl24.xml` in place (ships in this repo under
-   `release\user\patches\`).
-3. Run `nhl24.exe`.
+2. Put `user\patches\nhl24.xml` in place (ships in this repo under `release\user\patches\`).
+3. Run `nhl24.exe` (or use `launcher.exe`, built from `launcher\Launcher.cs`).
 
 Runtime DLLs that must sit next to `nhl24.exe`:
 `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`,
@@ -54,19 +53,12 @@ and for DLSS: `nvngx_dlss.dll` (NVIDIA SDK) + `bbport_dlss.dll` (bridge, built f
 `dlss_bridge\`).
 
 Settings (`config.json` under `user\`) are generated on first run; DLSS / FPS cap / PS4 Pro mode
-are configured there (or via the launcher, built separately from `launcher\Launcher.cs`).
+are configured there (or via the launcher).
 
 ## Building
 
-Requires the local Windows toolchain (LLVM clang-cl + CMake + Ninja) and populated `externals\`
-submodules. The build script expects a `tools\` directory next to itself:
-
-```powershell
-pwsh -NoProfile -File build.ps1 -Source <src-root> -Build <build-dir> -Jobs 6
-```
-
-See `work\BUILD_WIRING.md` (in the planning workspace) for the exact junction/wiring used to build
-without modifying the personal app copy.
+Requires the Windows toolchain (LLVM clang-cl + CMake + Ninja) and populated `externals\`
+submodules. `release\` holds a ready-to-run Windows build produced from this source tree.
 
 ## Credits & licence
 
