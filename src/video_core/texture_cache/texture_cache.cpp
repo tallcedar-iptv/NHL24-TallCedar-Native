@@ -2626,7 +2626,9 @@ void TextureCache::GarbageCollectImages() {
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_memory >= pressure_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        // nhlport: the critical/aggressive pass must evict YOUNGER images than the pressure pass
+        // (160 > 80 made it evict nothing new, since the pressure pass already freed idle >= 80).
+        ticks_to_destroy = aggresive ? 60 : pressured ? 80 : 16;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
     };
