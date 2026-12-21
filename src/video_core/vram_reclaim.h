@@ -7,16 +7,18 @@
 #include <cstdlib>
 #include <string>
 #include <fmt/format.h>
+
 #include "common/logging/log.h"
 #include "common/types.h"
 
 // nhlport: optional reclaim of video memory that upstream never gives back.
 // NHLPORT_VRAM_GC is a bit mask of the features below, default 5; 0 restores the behaviour of
-// v0.9.5. Bit 2 belonged to a removed feature and is ignored.
+// v0.9.5. Bit 1 (value 2) belonged to a removed feature and is ignored.
 namespace VideoCore::VramReclaim {
 
 enum Feature : u32 {
-    Superseded = 1 << 0, ///< drop GPU-written images whose memory a newer GPU-written image took over
+    /// Drop GPU-written images whose memory a newer GPU-written image took over.
+    Superseded = 1 << 0,
     Arena = 1 << 2,      ///< unbind and free idle blocks of the sparse buffer arena
 };
 
@@ -52,12 +54,14 @@ inline std::atomic<u64> image_stuck_bytes{0};  ///< idle > 300 ticks and skipped
 inline std::atomic<u64> image_stuck_count{0};
 
 inline std::string DiagLine() {
-    const auto mb = [](const std::atomic<u64>& v) { return v.load(std::memory_order_relaxed) >> 20; };
+    const auto mb = [](const std::atomic<u64>& v) {
+        return v.load(std::memory_order_relaxed) >> 20;
+    };
     const auto n = [](const std::atomic<u64>& v) { return v.load(std::memory_order_relaxed); };
     return fmt::format(
-        "vram detail (NHLPORT_VRAM_GC={}): images {} MB (allocated in system RAM at creation {} MB, "
-        "idle but not collectable {} MB in {}), buffer arena {} MB in {} allocations (idle "
-        "GPU-owned {} MB) | reclaimed: superseded {} images, arena {} MB",
+        "vram detail (NHLPORT_VRAM_GC={}): images {} MB (allocated in system RAM at creation "
+        "{} MB, idle but not collectable {} MB in {}), buffer arena {} MB in {} allocations "
+        "(idle GPU-owned {} MB) | reclaimed: superseded {} images, arena {} MB",
         Mask(), mb(image_bytes), mb(image_system_bytes), mb(image_stuck_bytes),
         n(image_stuck_count), mb(arena_bytes), n(arena_allocations), mb(arena_gpu_owned_bytes),
         n(superseded_images), mb(arena_freed_bytes));

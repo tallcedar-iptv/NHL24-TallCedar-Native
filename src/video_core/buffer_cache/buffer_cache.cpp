@@ -146,10 +146,10 @@ void BufferCache::TouchArena(u64 first_block, u64 last_block) {
     }
 }
 
-// nhlport: guest memory the GPU reads or writes as a buffer is mirrored in the sparse arena. Upstream
-// allocates that mirror on first use and never frees it, so it grows with every asset address a
-// session touches. Blocks nobody used for a while whose newest data is in guest memory are unbound
-// and freed; the next use allocates and uploads them again.
+// nhlport: guest memory the GPU reads or writes as a buffer is mirrored in the sparse arena.
+// Upstream allocates that mirror on first use and never frees it, so it grows with every asset
+// address a session touches. Blocks nobody used for a while whose newest data is in guest memory
+// are unbound and freed; the next use allocates and uploads them again.
 void BufferCache::ReclaimArena() {
     static constexpr u32 INTERVAL = 32;
     static constexpr u32 IDLE_FRAMES = 1800;
@@ -680,7 +680,8 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     };
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
     auto& allocation =
-        arena_allocations.emplace_back(ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
+        arena_allocations.emplace_back(
+            ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
     for (const auto& range : bind_ranges) {
         allocation.ranges.push_back(range);
     }

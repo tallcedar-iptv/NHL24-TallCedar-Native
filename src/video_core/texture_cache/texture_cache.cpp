@@ -2733,7 +2733,7 @@ void TextureCache::GarbageCollectImages() {
         return;
     }
     bool pressured = false;
-    bool aggresive = false;
+    bool aggressive = false;
     u64 memory_usage = total_used_memory;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
@@ -2742,12 +2742,12 @@ void TextureCache::GarbageCollectImages() {
 
     const auto configure = [&](bool allow_aggressive) {
         pressured = memory_usage >= pressure_gc_memory;
-        aggresive = allow_aggressive && memory_usage >= critical_gc_memory;
+        aggressive = allow_aggressive && memory_usage >= critical_gc_memory;
         // nhlport: the critical/aggressive pass must evict YOUNGER images than the pressure pass
         // (160 > 80 made it evict nothing new, since the pressure pass already freed idle >= 80).
-        ticks_to_destroy = aggresive ? 60 : pressured ? 80 : 16;
+        ticks_to_destroy = aggressive ? 60 : pressured ? 80 : 16;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+        num_deletions = aggressive ? 40 : pressured ? 20 : 10;
     };
     const auto clean_up = [&](Image& image) {
         if (num_deletions == 0) {
@@ -2781,9 +2781,9 @@ void TextureCache::GarbageCollectImages() {
             FreeImage(image_id);
         }
         if (memory_usage < critical_gc_memory) {
-            if (aggresive) {
+            if (aggressive) {
                 num_deletions >>= 2;
-                aggresive = false;
+                aggressive = false;
                 return false;
             }
             if (pressured && memory_usage < pressure_gc_memory) {
@@ -2878,16 +2878,16 @@ void TextureCache::GarbageCollectSamplers() {
         return;
     }
     bool pressured = false;
-    bool aggresive = false;
+    bool aggressive = false;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
 
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_samplers >= pressure_gc_samplers;
-        aggresive = allow_aggressive && total_used_samplers >= critical_gc_samplers;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        aggressive = allow_aggressive && total_used_samplers >= critical_gc_samplers;
+        ticks_to_destroy = aggressive ? 160 : pressured ? 80 : 16;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+        num_deletions = aggressive ? 40 : pressured ? 20 : 10;
     };
     const auto clean_up = [&](Sampler& sampler) {
         if (num_deletions == 0) {
