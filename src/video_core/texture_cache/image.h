@@ -12,6 +12,7 @@
 #include "common/small_vector.h"
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view.h"
 
@@ -33,6 +34,7 @@ enum ImageFlagBits : u32 {
     Dirty = MaybeCpuDirty | CpuDirty | GpuDirty,
     GpuModified = 1 << 3, ///< Contents have been modified from the GPU
     Registered = 1 << 6,  ///< True when the image is registered
+    Collected = 1 << 7,   ///< Image is being garbage collected
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 
@@ -109,6 +111,12 @@ struct Image : public Common::LRUNode<> {
         return True(flags & ImageFlagBits::GpuModified) && False(flags & ImageFlagBits::Dirty);
     }
 
+    /// True when the image can be downloaded back to guest memory and then freed.
+    bool CanBeDownloaded() const {
+        return SafeToDownload() && info.num_samples == 1 && !info.props.has_stencil &&
+               IsVulkanFormatCompatible(info.pixel_format, backing->image.image_ci.format);
+    }
+
     void AssociateDepth(ImageId depth_image_id, u64 depth_image_uid) {
         depth_id = depth_image_id;
         depth_uid = depth_image_uid;
@@ -160,6 +168,13 @@ public:
     u64 lru_id{};
     u64 tick_accessed_last{};
     u64 hash{};
+    /// Guest-memory hash recorded when the GPU wrote a buffer overlapping this image (see
+    /// TextureCache::MarkAsMaybeGpuDirty); non-zero means the buffer cache holds newer data.
+    u64 gpu_hash{};
+    /// Hash of the untracked head/tail page portions, used to detect guest overwrites of the
+    /// edges (see TextureCache::MarkDirtyIfEdgesModified).
+    u64 head_hash{};
+    u64 tail_hash{};
     /// nhlport debug: content hash (XXH3 of downloaded mip0) when ApplyTextureOverride hashed it.
     u64 content_hash{};
     /// nhlport: CPU write faults seen on this image; after a few the image is treated as a

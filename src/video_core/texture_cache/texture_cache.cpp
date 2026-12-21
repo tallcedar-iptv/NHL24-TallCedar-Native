@@ -50,6 +50,33 @@ static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
 static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
 static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
 
+// nhlport: hashes guest backing memory without faulting through the guest readback path. The
+// guest page size matches Core::AddressSpace's backing-page granularity (16 KiB), not the 4 KiB
+// page-manager watch granularity.
+static u64 HashBackingMemory(VAddr virtual_addr, u64 size) {
+    static constexpr u64 GUEST_PAGE_BITS = Core::AddressSpace::Traits::PAGE_BITS;
+    static constexpr u64 GUEST_PAGE_SIZE = 1ULL << GUEST_PAGE_BITS;
+    static constexpr std::array<u8, GUEST_PAGE_SIZE> zeros{};
+    auto* state = XXH3_createState();
+    const auto& backing_pages = Core::Memory::Instance()->GetAddressSpace().BackingPages();
+    XXH3_64bits_reset(state);
+    while (size) {
+        const u64 page = virtual_addr >> GUEST_PAGE_BITS;
+        const u64 offset_in_page = virtual_addr & (GUEST_PAGE_SIZE - 1);
+        const u64 hash_size = std::min<u64>(GUEST_PAGE_SIZE - offset_in_page, size);
+        if (auto* entry = backing_pages.find(page); entry && *entry) {
+            XXH3_64bits_update(state, *entry + offset_in_page, hash_size);
+        } else {
+            XXH3_64bits_update(state, zeros.data(), hash_size);
+        }
+        size -= hash_size;
+        virtual_addr += hash_size;
+    }
+    const u64 hash = XXH3_64bits_digest(state);
+    XXH3_freeState(state);
+    return hash;
+}
+
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
                            BufferCache& buffer_cache_, PageManager& tracker_)
@@ -97,50 +124,84 @@ TextureCache::~TextureCache() = default;
 void TextureCache::ProcessDownloadImages() {
     std::unique_lock lk{download_images_mutex};
     for (const ImageId image_id : download_images) {
-        DownloadImageMemory(image_id, true);
+        DownloadImageMemory(image_id, DownloadMemoryFlags::Sync);
     }
     download_images.clear();
 }
 
-void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
+void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags flags) {
     Image& image = slot_images[image_id];
     if (False(image.flags & ImageFlagBits::GpuModified)) {
         return;
     }
-    const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
-                              image.info.resources.layers * (image.info.num_bits / 8);
-    ASSERT(download_size <= image.info.guest_size);
-    const auto download =
-        runtime.GetStagingPool().Request(download_size, MemoryType::HostCached, 16, !sync);
-    const vk::BufferImageCopy image_download = {
-        .bufferOffset = download.offset,
-        .bufferRowLength = image.info.pitch,
-        .bufferImageHeight = image.info.size.height,
-        .imageSubresource =
-            {
-                .aspectMask = image.info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
-                                                        : vk::ImageAspectFlagBits::eColor,
-                .mipLevel = 0,
+    const auto image_addr = image.info.guest_address;
+    const auto image_mips = image.info.resources.levels;
+    const auto is_sync = True(flags & DownloadMemoryFlags::Sync);
+    const auto is_priority = True(flags & DownloadMemoryFlags::Priority);
+    const auto discard_buffer_cache = True(flags & DownloadMemoryFlags::DiscardBufferCache);
+    ASSERT(!(is_sync && is_priority));
+
+    u32 copy_size = 0;
+    boost::container::small_vector<vk::BufferImageCopy, 8> buffer_copies;
+    for (u32 mip = 0; mip < image_mips; ++mip) {
+        const u32 width = std::max(image.info.size.width >> mip, 1u);
+        const u32 height = std::max(image.info.size.height >> mip, 1u);
+        const u32 depth =
+            image.info.props.is_volume ? std::max(image.info.size.depth >> mip, 1u) : 1u;
+        const auto [mip_size, mip_pitch, mip_height, mip_offset] = image.info.mips_layout[mip];
+        const u32 extent_width = mip_pitch ? std::min<u32>(mip_pitch, width) : width;
+        const u32 extent_height = mip_height ? std::min<u32>(mip_height, height) : height;
+        buffer_copies.push_back(vk::BufferImageCopy{
+            .bufferOffset = mip_offset,
+            .bufferRowLength = mip_pitch,
+            .bufferImageHeight = mip_height,
+            .imageSubresource{
+                .aspectMask = image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil,
+                .mipLevel = mip,
                 .baseArrayLayer = 0,
                 .layerCount = image.info.resources.layers,
             },
-        .imageOffset = {0, 0, 0},
-        .imageExtent = {image.info.size.width, image.info.size.height, image.info.size.depth},
-    };
-    runtime.DownloadImage(&image, download.buffer, std::span{&image_download, 1});
-    if (sync) {
-        scheduler.Finish();
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {extent_width, extent_height, depth},
+        });
+        copy_size += mip_size;
+    }
+    if (buffer_copies.empty()) {
+        return;
+    }
+    ASSERT(copy_size <= image.info.guest_size);
+    const auto download =
+        runtime.GetStagingPool().Request(copy_size, MemoryType::HostCached, 16, !is_sync);
+
+    tile_manager.TileImage(image, buffer_copies, download.buffer, download.offset);
+
+    const auto write_data = [this, image_id, image_addr, copy_size, download, discard_buffer_cache,
+                             is_sync] {
         download.Invalidate();
-        Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image.info.guest_address),
-                                                  download.mapped, download_size);
+        Image& image = slot_images[image_id];
+        {
+            std::scoped_lock lk{image.mutex};
+            MarkDirtyIfEdgesModified(image);
+            if (False(image.flags & ImageFlagBits::Dirty)) {
+                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image_addr),
+                                                          download.mapped, copy_size);
+                if (discard_buffer_cache) {
+                    buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
+                }
+            }
+        }
+        if (!is_sync) {
+            runtime.GetStagingPool().FreeDeferred(download);
+        }
+    };
+
+    if (is_priority) {
+        scheduler.DeferPriorityOperation(std::move(write_data));
+    } else if (is_sync) {
+        scheduler.Finish();
+        write_data();
     } else {
-        scheduler.DeferPriorityOperation(
-            [this, device_addr = image.info.guest_address, download, download_size] {
-                download.Invalidate();
-                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(device_addr),
-                                                          download.mapped, download_size);
-                runtime.GetStagingPool().FreeDeferred(download);
-            });
+        scheduler.DeferOperation(std::move(write_data));
     }
 }
 
@@ -1542,6 +1603,15 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
     });
 }
 
+void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
+    ForEachImageInRegion(addr, size, [&](ImageId image_id, Image& image) {
+        if (image.gpu_hash == 0) {
+            // Read backing pages directly, without faulting through the guest readback path.
+            image.gpu_hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
+        }
+    });
+}
+
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     SmallVector<ImageId, 16> deleted_images;
     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
@@ -2557,6 +2627,9 @@ void TextureCache::TrackImage(ImageId image_id) {
     }
     image.track_addr = image_begin;
     image.track_addr_end = image_end;
+    MarkDirtyIfEdgesModified(image);
+    image.head_hash = 0;
+    image.tail_hash = 0;
 }
 
 void TextureCache::UntrackImage(ImageId image_id) {
@@ -2581,6 +2654,7 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
     }
     const auto addr = tracker.GetNextPageAddr(image_begin);
     const auto size = addr - image_begin;
+    image.head_hash = HashBackingMemory(image_begin, size);
     tracker.UpdatePageWatchers(image_begin, size, PageOp::Untrack);
 
     image.track_addr = addr;
@@ -2601,6 +2675,7 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
     ASSERT(image.track_addr_end != 0);
     const auto addr = tracker.GetPageAddr(image_end);
     const auto size = image_end - addr;
+    image.tail_hash = HashBackingMemory(addr, size);
     image.track_addr_end = addr;
     if (image.track_addr == image.track_addr_end) {
         // This image spans only 2 pages and both are modified,
@@ -2609,6 +2684,45 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
         MarkAsMaybeDirty(image_id, image);
     }
     tracker.UpdatePageWatchers(addr, size, PageOp::Untrack);
+}
+
+void TextureCache::MarkDirtyIfEdgesModified(Image& image) {
+    const auto image_begin = image.info.guest_address;
+    const auto image_end = image.info.guest_address + image.info.guest_size;
+    if (image.head_hash != 0) {
+        const auto head_end = tracker.GetNextPageAddr(image_begin);
+        if (HashBackingMemory(image_begin, head_end - image_begin) != image.head_hash) {
+            image.flags |= ImageFlagBits::CpuDirty;
+        }
+    }
+    if (image.tail_hash != 0) {
+        const auto tail_begin = tracker.GetPageAddr(image_end);
+        if (HashBackingMemory(tail_begin, image_end - tail_begin) != image.tail_hash) {
+            image.flags |= ImageFlagBits::CpuDirty;
+        }
+    }
+}
+
+// nhlport: the tiled download-back path must never touch layered arrays (the 8-layer jersey
+// crest arrays the texture-override / array-blanking feature depends on), nor any image whose
+// content hash is an override or blank target. Re-hashing / re-uploading one of these would move
+// its layer hashes out of the blank set (failure modes 1-2 in the review). These images are only
+// skipped, never downloaded.
+static bool CanReclaimDownload(const Image& image) {
+    if (image.info.resources.layers > 1) {
+        return false;
+    }
+    if (image.content_hash != 0 &&
+        GetTextureOverrideCfg().overrides.count(image.content_hash) != 0) {
+        return false;
+    }
+    // The default ARRAY_BLANK spec (512x512:Bc3Srgb) targets the layered crest array; the
+    // layers > 1 gate above already covers it, but gate the exact spec explicitly for robustness.
+    if (image.info.size.width == 512 && image.info.size.height == 512 &&
+        image.info.pixel_format == vk::Format::eBc3SrgbBlock) {
+        return false;
+    }
+    return true;
 }
 
 void TextureCache::GarbageCollectImages() {
@@ -2620,12 +2734,15 @@ void TextureCache::GarbageCollectImages() {
     }
     bool pressured = false;
     bool aggresive = false;
+    u64 memory_usage = total_used_memory;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
+    SmallVector<ImageId, 8> download_queue;
+    SmallVector<ImageId, 8> maybe_download;
 
     const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_memory >= pressure_gc_memory;
-        aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
+        pressured = memory_usage >= pressure_gc_memory;
+        aggresive = allow_aggressive && memory_usage >= critical_gc_memory;
         // nhlport: the critical/aggressive pass must evict YOUNGER images than the pressure pass
         // (160 > 80 made it evict nothing new, since the pressure pass already freed idle >= 80).
         ticks_to_destroy = aggresive ? 60 : pressured ? 80 : 16;
@@ -2636,29 +2753,40 @@ void TextureCache::GarbageCollectImages() {
         if (num_deletions == 0) {
             return true;
         }
-        const bool download = image.SafeToDownload();
-        const bool tiled = image.info.IsTiled();
-        if (tiled && download) {
-            // This is a workaround for now. We can't handle non-linear image downloads.
+        if (True(image.flags & ImageFlagBits::Collected)) {
             return false;
         }
-        if (download && !pressured) {
+        MarkDirtyIfEdgesModified(image);
+        const bool download = image.SafeToDownload();
+        if (download && (!pressured || !image.CanBeDownloaded())) {
+            return false;
+        }
+        if (download && !CanReclaimDownload(image)) {
             return false;
         }
         --num_deletions;
+        memory_usage -= Common::AlignUp(image.info.guest_size, 1024);
+        image.flags |= ImageFlagBits::Collected;
         const auto image_id = slot_images.GetSlotId(image);
         if (download) {
-            DownloadImageMemory(image_id);
+            if (image.gpu_hash != 0) {
+                buffer_cache.ReadMemory(image.info.guest_address, image.info.guest_size, false,
+                                        true);
+                maybe_download.push_back(image_id);
+            } else {
+                download_queue.push_back(image_id);
+            }
+        } else {
+            VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
+            FreeImage(image_id);
         }
-        VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
-        FreeImage(image_id);
-        if (total_used_memory < critical_gc_memory) {
+        if (memory_usage < critical_gc_memory) {
             if (aggresive) {
                 num_deletions >>= 2;
                 aggresive = false;
                 return false;
             }
-            if (pressured && total_used_memory < pressure_gc_memory) {
+            if (pressured && memory_usage < pressure_gc_memory) {
                 num_deletions >>= 1;
                 pressured = false;
             }
@@ -2670,10 +2798,45 @@ void TextureCache::GarbageCollectImages() {
     configure(false);
     image_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
 
-    if (total_used_memory >= critical_gc_memory) {
+    if (memory_usage >= critical_gc_memory) {
         // If we are still over the critical limit, run an aggressive GC
         configure(true);
         image_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+    }
+
+    if (!maybe_download.empty()) {
+        // buffer_cache.ReadMemory above is synchronous in this fork, so the guest memory has
+        // already been flushed here.
+        for (const auto& image_id : maybe_download) {
+            const auto& image = slot_images[image_id];
+            const u64 hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
+            if (image.gpu_hash == hash) {
+                download_queue.push_back(image_id);
+            } else {
+                VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
+                FreeImage(image_id);
+            }
+        }
+    }
+
+    for (const auto& image_id : download_queue) {
+        buffer_cache.ReadEdgeImagePages(slot_images[image_id]);
+    }
+    for (const auto& image_id : download_queue) {
+        DownloadImageMemory(image_id, DownloadMemoryFlags::DiscardBufferCache);
+    }
+
+    if (!download_queue.empty()) {
+        // We need to make downloads synchronous. It is possible that the contents
+        // of the image are requested before they are downloaded in which case
+        // outdated buffer cache contents are used instead.
+        scheduler.Finish();
+        scheduler.PopPendingOperations();
+    }
+
+    for (const auto& image_id : download_queue) {
+        VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
+        FreeImage(image_id);
     }
 }
 
@@ -2778,6 +2941,7 @@ void TextureCache::ReclaimGpuImages() {
     image_lru_cache.ForEachItemBelow(gc_tick - SUPERSEDED_IDLE_TICKS, [&](Image& image) -> bool {
         if (!image.SafeToDownload() || !image.info.IsTiled() || image.binding.is_bound ||
             image.binding.is_target ||
+            True(image.flags & ImageFlagBits::Collected) ||
             (image.reclaim_check_tick != 0 &&
              gc_tick - image.reclaim_check_tick < RECLAIM_RECHECK_TICKS)) {
             return false;
