@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -168,12 +169,17 @@ bool ReadsScalarReg(const GcnInst& inst, u32 reg) {
 // followed by [s_waitcnt] v_mov_b32 vN, <src> [s_branch exit] entries. Shader compilers emit this
 // to read a VGPR selected by a runtime index. It is a dynamic jump the recompiler cannot resolve,
 // so it becomes a chain of "if (index == k) vN = src" checks.
+static bool JtFail(int line) {
+    LOG_INFO(Render_Recompiler, "jump table expansion gave up at control_flow_graph.cpp:{}", line);
+    return false;
+}
+
 bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
                       const std::vector<u32>& pcs, u32 i, std::vector<Replacement>& repl) {
     const u32 count = static_cast<u32>(insts.size());
     const u32 total = pcs[count];
     if (i < 3) {
-        return false;
+        return JtFail(__LINE__);
     }
     const GcnInst& getpc = insts[i - 3];
     const GcnInst& add = insts[i - 2];
@@ -181,11 +187,11 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
     const GcnInst& setpc = insts[i];
     if (getpc.opcode != Opcode::S_GETPC_B64 || add.opcode != Opcode::S_ADD_U32 ||
         addc.opcode != Opcode::S_ADDC_U32 || add.src_count < 2) {
-        return false;
+        return JtFail(__LINE__);
     }
     const u32 reg = getpc.dst[0].code;
     if (setpc.src[0].code != reg || add.dst[0].code != reg || addc.dst[0].code != reg + 1) {
-        return false;
+        return JtFail(__LINE__);
     }
     const InstOperand* offset_op = nullptr;
     if (add.src[0].field == OperandField::ScalarGPR && add.src[0].code == reg) {
@@ -194,7 +200,7 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
         offset_op = &add.src[0];
     }
     if (!offset_op || offset_op->field != OperandField::ScalarGPR || offset_op->code > 103) {
-        return false;
+        return JtFail(__LINE__);
     }
     const u32 offset_reg = offset_op->code;
 
@@ -210,14 +216,14 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
             k++;
         }
         if (k >= count || insts[k].opcode != Opcode::V_MOV_B32 || insts[k].length % 4 != 0) {
-            return false;
+            return JtFail(__LINE__);
         }
         entries.push_back({entry_pc - base_pc, pcs[k] / 4, insts[k].length / 4});
         k++;
         if (k < count && insts[k].opcode == Opcode::S_BRANCH) {
             const u32 target = insts[k].BranchTarget(pcs[k]);
             if (exit_pc != 0 && target != exit_pc) {
-                return false;
+                return JtFail(__LINE__);
             }
             exit_pc = target;
             j = k + 1;
@@ -225,16 +231,16 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
         }
         // No branch: last entry falls through to the exit.
         if (exit_pc != 0 && pcs[k] != exit_pc) {
-            return false;
+            return JtFail(__LINE__);
         }
         exit_pc = pcs[k];
         break;
     }
     if (entries.size() < 2 || exit_pc <= pcs[i] || exit_pc > total) {
-        return false;
+        return JtFail(__LINE__);
     }
     if (!std::ranges::binary_search(pcs, exit_pc)) {
-        return false;
+        return JtFail(__LINE__);
     }
     const u32 region_begin = pcs[i - 3];
     const u32 region_end = exit_pc;
@@ -272,7 +278,7 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
              (a1.src[1].field == OperandField::ScalarGPR && a1.src[1].code == sbase &&
               a1.src[0].field == OperandField::LiteralConst));
         if (!shape_ok) {
-            return false;
+            return JtFail(__LINE__);
         }
         const u32 table_literal = a1.src[0].field == OperandField::LiteralConst ? a1.src[0].code
                                                                                  : a1.src[1].code;
@@ -317,7 +323,7 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
                     imm = &lhs;
                 }
                 if (!imm) {
-                    return false;
+                    return JtFail(__LINE__);
                 }
                 if (imm->field == OperandField::LiteralConst) {
                     bias = imm->code;
@@ -326,7 +332,7 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
                 } else if (imm->field == OperandField::ConstZero) {
                     bias = 0;
                 } else {
-                    return false;
+                    return JtFail(__LINE__);
                 }
             }
             break;
@@ -355,9 +361,9 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
                 std::ranges::find_if(entries, [&](const TableEntry& e) { return e.offset == lo; });
             selectors.emplace_back(bias + k * 8, static_cast<u32>(it - entries.begin()));
         }
-        LOG_DEBUG(Render_Recompiler, "Jump table data at {:#x}:{}", table_pc, dump);
+        LOG_DEBUG(Render_Recompiler, "Jump table data at {:#x} (shader size {:#x}, bias {:#x}):{}", table_pc, total, bias, dump);
         if (selectors.empty()) {
-            return false;
+            return JtFail(__LINE__);
         }
         constexpr u32 SOP1_MOV_B32 = 0xBE800300;
         compare_reg = offset_reg;
@@ -377,7 +383,29 @@ bool AnalyzeJumpTable(std::span<const u32> code, std::span<const GcnInst> insts,
         }
     }
     if (compare_reg > 103) {
-        return false;
+        return JtFail(__LINE__);
+    }
+
+    // A register that the shader redefines between the removed table load and the jump no longer
+    // carries the removed value, so later reads of it are fine.
+    if (has_load_removal && ld != 0) {
+        std::erase_if(killed_regs, [&](u32 r) {
+            for (u32 n = ld + 1; n < i - 3; n++) {
+                for (u32 d = 0; d < 2; d++) {
+                    if (insts[n].dst[d].field != OperandField::ScalarGPR) {
+                        continue;
+                    }
+                    u32 width = insts[n].dst[d].type == ScalarType::Uint64 ? 2 : 1;
+                    if (insts[n].encoding == InstEncoding::SMRD) {
+                        width = std::max<u32>(1, insts[n].control.smrd.count);
+                    }
+                    if (r >= insts[n].dst[d].code && r < insts[n].dst[d].code + width) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     // Registers whose definition is going away must not be read afterwards.
@@ -434,7 +462,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
     }
     pcs[count] = total;
     if (total != code.size() * sizeof(u32)) {
-        return false;
+        return JtFail(__LINE__);
     }
 
     std::vector<Replacement> repl;
@@ -442,7 +470,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
     for (u32 i = 3; i < count; i++) {
         if (insts[i].opcode == Opcode::S_SETPC_B64 && !ResolveSetPcTarget(insts, i, pcs)) {
             if (!AnalyzeJumpTable(code, insts, pcs, i, repl)) {
-                return false;
+                return JtFail(__LINE__);
             }
             tables++;
         }
@@ -453,7 +481,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
     std::ranges::sort(repl, {}, &Replacement::begin);
     for (size_t n = 1; n < repl.size(); n++) {
         if (repl[n - 1].end > repl[n].begin) {
-            return false;
+            return JtFail(__LINE__);
         }
     }
 
@@ -487,7 +515,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
         if (inst.IsFork() || inst.opcode == Opcode::S_SWAPPC_B64) {
             // Not safe to move.
             if (pc >= first_begin) {
-                return false;
+                return JtFail(__LINE__);
             }
             continue;
         }
@@ -497,7 +525,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
         const u32 target = inst.BranchTarget(pc);
         const s64 simm = (static_cast<s64>(map_pc(target)) - static_cast<s64>(map_pc(pc)) - 4) / 4;
         if (simm < INT16_MIN || simm > INT16_MAX) {
-            return false;
+            return JtFail(__LINE__);
         }
         fixups.emplace_back(map_pc(pc) / 4, static_cast<u16>(static_cast<s16>(simm)));
     }
@@ -512,7 +540,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
         }
         const auto target = ResolveSetPcTarget(insts, n, pcs);
         if (!target) {
-            return false;
+            return JtFail(__LINE__);
         }
         const GcnInst& arith = insts[n - 2];
         const u32 base_pc = pcs[n - 3] + insts[n - 3].length;
@@ -523,7 +551,7 @@ bool ExpandIndirectRegisterTables(std::span<const u32> code, std::span<const Gcn
         literal_fixups.emplace_back(map_pc(pcs[n - 2]) / 4 + 1, literal);
     }
     if (bad_target) {
-        return false; // something jumps into the middle of a rewritten range
+        return JtFail(__LINE__); // something jumps into the middle of a rewritten range
     }
 
     out.clear();

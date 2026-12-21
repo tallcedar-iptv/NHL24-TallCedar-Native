@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
@@ -735,10 +736,19 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     const VAddr image_end = image_addr + image.info.guest_size;
     // The image lookup works in 256-byte buckets, so a neighbouring texel buffer can hit an
     // image it does not touch. A view starting inside the image tiles the whole image in place.
+    // NHL 24 sometimes reads a GPU-written surface as a texel buffer that starts a few bytes
+    // inside it (seen: image + 0x10 and + 0x20, when a match loads); write the whole image back.
     if (device_addr < image_addr || device_addr >= image_end) {
         return false;
     }
     if (device_addr != image_addr) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 20) {
+            LOG_WARNING(Render_Vulkan,
+                        "Texel buffer {:#x} starts inside image {:#x} ({}x{} {})", device_addr,
+                        image_addr, image.info.size.width, image.info.size.height,
+                        vk::to_string(image.info.pixel_format));
+        }
         if (!arena->IsInBounds(image_addr, image.info.guest_size)) {
             return false;
         }

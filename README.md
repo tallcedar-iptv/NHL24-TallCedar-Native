@@ -8,12 +8,19 @@ implementations, and the GPU work goes through Vulkan.
 
 > Slovenská verzia je nižšie: [Slovensky](#slovensky). Video: https://youtu.be/eGo1-W3FaYw
 
+> **Combined fork.** This build combines the **HajDEO/nhl24pc v0.9.5** base (US *and* EU title IDs, native
+> Linux build) with the **hilals/nhl24pc v1.0.2** feature set (NVIDIA DLSS/DLAA, up to 144 FPS, PS4 Pro
+> mode, ultrawide stretch-to-fill, cutscene black-bar fix, Utah Mammoth branding/crests, the
+> `user\texture_override` texture loader and many crash/freeze fixes) **plus** the VRAM-reclaim memory fix
+> (frees superseded GPU images and idle buffer-arena blocks under memory pressure; `NHLPORT_VRAM_GC`, default 5).
+> Nothing from either line is dropped.
+
 | | |
 |---|---|
 | Video | [NHL 24 running on PC – YouTube](https://youtu.be/eGo1-W3FaYw) |
 | Download | [**Latest release**](https://github.com/HajDEO/nhl24pc/releases/latest): `NHL24-PC-v0.9.5.zip` for Windows, `NHL24-PC-v0.9.5-x86_64.AppImage` or `NHL24-PC-Linux-v0.9.5.tar.gz` for Linux |
 | Ready-to-run package | Windows: `launcher.exe`, `nhl24.exe`, runtime DLLs, clean `user\` template (also in [`release/`](release)). Linux: a one-file AppImage with its own launcher, or a portable archive with the CLI/Tk launchers |
-| Current build | **v0.9.5** (2026-11-25), Windows 10/11 x64 and Linux x86-64 |
+| Current build | **combined 1.1.0** (HajDEO v0.9.5 base + hilals v1.0.2 features + VRAM reclaim), Windows 10/11 x64 and Linux x86-64 |
 | Needs | your own NHL 24 PKG – US (CUSA37933) or EU (CUSA37934), base v01.00, optionally the 1.60 update – and a Vulkan 1.3 GPU |
 | License | GPL-2.0-or-later (same as shadPS4) |
 
@@ -41,6 +48,35 @@ Thanks for supporting independent development, security research, and open-sourc
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/hajdeo)
 
 Ko-fi: [ko-fi.com/hajdeo](https://ko-fi.com/hajdeo)
+
+## What this fork adds (vs. HajDEO/nhl24pc v0.8.3)
+
+| Area | What you get |
+|---|---|
+| **NVIDIA DLSS** | DLSS Super Resolution and DLAA on RTX 20/30/40/50 cards (NVIDIA NGX). Quality modes DLAA, Quality, Balanced, Performance and Ultra Performance, chosen in the launcher. The game renders at its native 1920x1080 like the PS4 and DLSS upscales to your window or screen. AMD and older NVIDIA cards can use FSR instead. |
+| **Resolution and ultrawide** | The launcher offers output sizes from 1280x720 up to **3840x2160 (4K)**, plus 3440x1440 with 21:9 presentation and a *stretch to fill* option, so DLSS output covers the whole screen without black bars. |
+| **Frame rate cap** | 60 / 90 / 120 / 144 FPS in the launcher (earlier versions forced 60). |
+| **PS4 Pro mode** | A launcher checkbox that runs the game's PS4 Pro path. Experimental and needs plenty of video memory. |
+| **Cutscenes** | Dynamic resolution is switched off by a game patch, which removes the black columns on the right side of cutscenes (game versions 1.00 and 1.60). |
+| **Utah Mammoth + roster** | Arizona becomes the Utah Mammoth everywhere: names, team select and the home, away and alternate jerseys with the Mammoth crest. A full custom roster and an installer (see below). |
+| **Image quality** | 16x anisotropic filtering, a texture crispness (mip bias) option, per-player portrait pictures. |
+| **Stability** | *Create a team* and *Be a Pro* no longer crash; a mid-match abort caused by a texture/buffer overlap is handled; the 1.60 first-faceoff freeze has a patch entry; Vulkan validation fixes. |
+| **Smoothness** | A search that froze the game for up to a second about every 3 s is gone, and the driver's compiled-pipeline cache is kept between runs, so start-up no longer recompiles every saved shader. |
+| **Diagnostics** | A built-in diagnostics suite (frame time log, draw log, captures) that is off by default, switched on with `NHLPORT_DIAG=1`. |
+
+**Utah Mammoth.** Arizona becomes the Utah Mammoth everywhere in the game. The leftover Coyotes chest crest and shoulder patches are hidden on the Utah jerseys while every other team keeps its crests, and Utah's uniform records are forced to the right set. Install the textures from the release (`user\texture_override`); notes in `docs/UTAH_CREST_NOTES.md`.
+
+**Texture override.** The emulator loads replacement textures from `user\texture_override\*.dds` (filename stem is the 16-hex content hash of the original surface), so community texture packs and the Utah crests can replace in-game art without touching game files.
+
+**VRAM reclaim (this build).** Under memory pressure, superseded GPU-written images (idle ~60 frames, overwritten range ≥ half) and idle buffer-arena blocks (above 60 % of the VRAM budget) are freed automatically. Controlled by `NHLPORT_VRAM_GC` (bit 1 = images, bit 4 = buffer arena; default 5, 0 = off). See the long-session test script `emulator/test-long.ps1`.
+
+## Credits
+
+- [HajDEO](https://github.com/HajDEO/nhl24pc) – the original NHL 24 port this fork is based on.
+- [hilals](https://github.com/hilals/nhl24pc) – the DLSS/FPS/Pro/Utah/texture-override feature set merged here (v1.0.2).
+- The [shadPS4](https://github.com/shadps4-emu/shadPS4) team and contributors – the emulator.
+- LEVASTAK's NHL24PC V3.2 (GPL-2.0) – the idea and byte signatures of the dynamic-resolution patch.
+- NVIDIA – DLSS and the NGX runtime (`nvngx_dlss.dll` is NVIDIA's redistributable). DLSS is a trademark of NVIDIA.
 
 ## How it works
 
