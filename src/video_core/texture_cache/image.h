@@ -48,12 +48,15 @@ struct UniqueImage {
     UniqueImage(UniqueImage&& other)
         : allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
-          image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)} {}
+          image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
+          size_bytes{other.size_bytes}, in_system_memory{other.in_system_memory} {}
     UniqueImage& operator=(UniqueImage&& other) {
         image = std::exchange(other.image, VK_NULL_HANDLE);
         allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
         allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
         image_ci = std::move(other.image_ci);
+        size_bytes = other.size_bytes;
+        in_system_memory = other.in_system_memory;
         return *this;
     }
 
@@ -76,6 +79,7 @@ public:
     vk::Image image{};
     vk::ImageCreateInfo image_ci{};
     vk::DeviceSize size_bytes{};
+    bool in_system_memory{}; ///< nhlport: allocated outside the device local heap
 };
 
 struct Image : public Common::LRUNode<> {
@@ -164,6 +168,8 @@ public:
     bool cp_written{};              ///< filled by WRITE_DATA inside the command stream
     bool streamed{};
     u64 streamed_refresh_frame{~u64{0}};
+    u64 reclaim_check_tick{};  ///< nhlport: last GC tick that looked at reclaiming this image
+    u64 gpu_write_tick{};      ///< nhlport: last GC tick this image was bound for writing
 
     struct {
         u32 texture : 1;

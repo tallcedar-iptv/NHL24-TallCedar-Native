@@ -31,6 +31,7 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include <vulkan/vulkan_format_traits.hpp>
 #include "video_core/texture_cache/tile_manager.h"
+#include "video_core/vram_reclaim.h"
 
 namespace VideoCore {
 
@@ -913,6 +914,7 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     if (desc.type == BindingType::Storage) {
         image.flags |= ImageFlagBits::GpuModified;
+        image.gpu_write_tick = gc_tick;
         if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
             image.info.guest_address != 0) {
             std::unique_lock lk{download_images_mutex};
@@ -926,6 +928,7 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
 ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
+    image.gpu_write_tick = gc_tick;
     if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8)) {
         std::unique_lock lk{download_images_mutex};
         download_images.emplace(image_id);
@@ -948,6 +951,7 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
+    image.gpu_write_tick = gc_tick;
     image.usage.depth_target = 1u;
     UpdateImage(image_id);
 
@@ -1422,8 +1426,105 @@ void TextureCache::GarbageCollectSamplers() {
 void TextureCache::RunGarbageCollector() {
     CollectStaleAliases();
     GarbageCollectImages();
+    ReclaimGpuImages();
     GarbageCollectSamplers();
     ++gc_tick;
+}
+
+// nhlport: GarbageCollectImages cannot free a tiled image the GPU wrote: its only copy is in video
+// memory. Such an image is dropped here once a newer GPU-written image took over most of the same
+// guest memory: on the console those bytes are gone, so the old image is no longer valid. Every
+// other GPU-written image stays.
+static constexpr u64 SUPERSEDED_IDLE_TICKS = 60;
+static constexpr u64 RECLAIM_INTERVAL = 8;
+static constexpr u64 RECLAIM_RECHECK_TICKS = 120;
+static constexpr u32 RECLAIM_CHECKS_PER_PASS = 64;
+
+void TextureCache::ReclaimGpuImages() {
+    if (Diag::Enabled() && gc_tick % 300 == 0) {
+        UpdateImageCensus();
+    }
+    if (!VramReclaim::Enabled(VramReclaim::Superseded) || gc_tick % RECLAIM_INTERVAL != 0 ||
+        gc_tick <= SUPERSEDED_IDLE_TICKS || total_used_memory < pressure_gc_memory) {
+        return;
+    }
+    u32 checks = RECLAIM_CHECKS_PER_PASS;
+    image_lru_cache.ForEachItemBelow(gc_tick - SUPERSEDED_IDLE_TICKS, [&](Image& image) -> bool {
+        if (!image.SafeToDownload() || !image.info.IsTiled() || image.binding.is_bound ||
+            image.binding.is_target ||
+            (image.reclaim_check_tick != 0 &&
+             gc_tick - image.reclaim_check_tick < RECLAIM_RECHECK_TICKS)) {
+            return false;
+        }
+        if (checks-- == 0) {
+            return true;
+        }
+        image.reclaim_check_tick = gc_tick;
+        const ImageId image_id = slot_images.GetSlotId(image);
+        if (IsSuperseded(image_id, image)) {
+            VramReclaim::superseded_images.fetch_add(1, std::memory_order_relaxed);
+            VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
+            FreeImage(image_id);
+        }
+        return false;
+    });
+}
+
+bool TextureCache::IsSuperseded(ImageId image_id, const Image& image) {
+    const auto& info = image.info;
+    const VAddr image_begin = info.guest_address;
+    const VAddr image_end = image_begin + info.guest_size;
+    bool superseded = false;
+    ForEachImageInRegion(image_begin, info.guest_size, [&](ImageId other_id, Image& other) {
+        // The other image must have been bound for writing after this one was last used at all.
+        if (other_id == image_id || other.gpu_write_tick <= image.tick || !other.SafeToDownload() ||
+            !other.Overlaps(image_begin, info.guest_size)) {
+            return;
+        }
+        // A mip or slice of the same surface shares the contents instead of replacing them.
+        if (other.info.MipOf(info) >= 0 || info.MipOf(other.info) >= 0) {
+            return;
+        }
+        // MipOf does not recognise views with several levels or another format, so when one image
+        // lies inside the other, only plain single-level images of one format count.
+        const VAddr other_begin = other.info.guest_address;
+        const VAddr other_end = other_begin + other.info.guest_size;
+        const bool nested = (other_begin >= image_begin && other_end <= image_end) ||
+                            (image_begin >= other_begin && image_end <= other_end);
+        const auto is_plain = [](const ImageInfo& i) {
+            return i.resources.levels == 1 && i.resources.layers == 1;
+        };
+        if (nested && (!is_plain(info) || !is_plain(other.info) ||
+                       info.pixel_format != other.info.pixel_format)) {
+            return;
+        }
+        const u64 overlap = std::min(image_end, other_end) - std::max(image_begin, other_begin);
+        superseded |= overlap * 2 >= info.guest_size;
+    });
+    return superseded;
+}
+
+void TextureCache::UpdateImageCensus() {
+    u64 bytes = 0;
+    u64 system_bytes = 0;
+    u64 stuck_bytes = 0;
+    u64 stuck_count = 0;
+    image_lru_cache.ForEachItemBelow(gc_tick, [&](Image& image) {
+        u64 image_size = 0;
+        for (const auto& backing : image.backing_images) {
+            image_size += backing.image.size_bytes;
+            system_bytes += backing.image.in_system_memory ? backing.image.size_bytes : 0;
+        }
+        bytes += image_size;
+        if (image.SafeToDownload() && image.info.IsTiled() && gc_tick - image.tick > 300) {
+            stuck_bytes += image_size;
+            ++stuck_count;
+        }
+    });
+    VramReclaim::image_bytes.store(bytes, std::memory_order_relaxed);
+    VramReclaim::image_system_bytes.store(system_bytes, std::memory_order_relaxed);
+    VramReclaim::image_stuck_bytes.store(stuck_bytes, std::memory_order_relaxed);
+    VramReclaim::image_stuck_count.store(stuck_count, std::memory_order_relaxed);
 }
 
 // nhlport: NHL 24 (Frostbite) hands the same CMASK / HTILE memory to several render targets

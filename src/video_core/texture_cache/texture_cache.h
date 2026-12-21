@@ -403,6 +403,12 @@ private:
     void GarbageCollectImages();
     void GarbageCollectSamplers();
 
+    /// nhlport: frees idle GPU-written tiled images whose memory a newer one took over;
+    /// GarbageCollectImages skips them (see vram_reclaim.h).
+    void ReclaimGpuImages();
+    bool IsSuperseded(ImageId image_id, const Image& image);
+    void UpdateImageCensus();
+
     /// Remembers an image left alive beside a newer image at the same address.
     void NoteStaleAlias(ImageId image_id);
 

@@ -126,6 +126,10 @@ private:
 
     void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size);
 
+    /// nhlport: frees arena memory that has not been used for a while (see vram_reclaim.h).
+    void ReclaimArena();
+    void TouchArena(u64 first_block, u64 last_block);
+
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
 
@@ -173,6 +177,21 @@ private:
         }
     };
     IntervalList<Backing> resident_ranges;
+
+    /// nhlport: every device memory allocation behind the arenas and the frame that last used each
+    /// 2 MB of guest address space.
+    struct ArenaAllocation {
+        vk::DeviceMemory memory;
+        u64 size;
+        boost::container::small_vector<Interval, 2> ranges; ///< in blocks
+    };
+    static constexpr u64 USE_WINDOW_BITS = 21;
+    std::vector<ArenaAllocation> arena_allocations;
+    std::vector<u32> arena_last_used;
+    size_t reclaim_cursor{};
+    u32 frame_counter{};
+    u32 next_reclaim_frame{};
+    bool dma_used{}; ///< shaders read the arenas by raw address: usage is unknown, never reclaim
 
     u32 arena_memory_type_index{};
     u32 block_size{};

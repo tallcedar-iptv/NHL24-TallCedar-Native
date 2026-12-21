@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/vram_reclaim.h"
 
 #include <vk_mem_alloc.h>
 
@@ -111,6 +112,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     block_shift = std::bit_width(block_size) - 1;
     blocks_per_arena_page = ARENA_PAGE_SIZE / block_size;
     blocks_per_arena_page_shift = ARENA_PAGE_BITS - block_shift;
+    ASSERT_MSG(block_shift <= USE_WINDOW_BITS, "Unexpected sparse block size {:#x}", block_size);
+    arena_last_used.resize(u64{1} << (ADDRESS_SPACE_BITS - USE_WINDOW_BITS));
     arena_memory_type_index =
         FindMemoryType(instance.GetMemoryProperties(), vk::MemoryPropertyFlagBits::eDeviceLocal,
                        reqs.memoryTypeBits)
@@ -130,6 +133,98 @@ BufferCache::~BufferCache() = default;
 void BufferCache::TickFrame() {
     if (std::exchange(fault_process_pending, false)) {
         fault_manager->ProcessFaultBuffer();
+    }
+    ++frame_counter;
+    ReclaimArena();
+}
+
+void BufferCache::TouchArena(u64 first_block, u64 last_block) {
+    const u32 shift = USE_WINDOW_BITS - block_shift;
+    for (u64 window = first_block >> shift; window <= last_block >> shift; ++window) {
+        arena_last_used[window] = frame_counter;
+    }
+}
+
+// nhlport: guest memory the GPU reads or writes as a buffer is mirrored in the sparse arena. Upstream
+// allocates that mirror on first use and never frees it, so it grows with every asset address a
+// session touches. Blocks nobody used for a while whose newest data is in guest memory are unbound
+// and freed; the next use allocates and uploads them again.
+void BufferCache::ReclaimArena() {
+    static constexpr u32 INTERVAL = 32;
+    static constexpr u32 IDLE_FRAMES = 1800;
+    static constexpr size_t MAX_CHECKS = 512;
+    static constexpr size_t MAX_FREES = 64;
+    if (!VramReclaim::Enabled(VramReclaim::Arena) || dma_used || frame_counter <= IDLE_FRAMES ||
+        frame_counter < next_reclaim_frame || arena_allocations.empty() ||
+        !instance.CanReportMemoryUsage()) {
+        return;
+    }
+    // Binds that wait for a submission (new blocks, an arena migration) may name the ranges freed
+    // here, and the order of binds inside one batch is not defined. Try again next frame.
+    if (!pending_binds.empty()) {
+        return;
+    }
+    next_reclaim_frame = frame_counter + INTERVAL;
+    if (instance.GetDeviceMemoryUsage() < instance.GetTotalMemoryBudget() * 6 / 10) {
+        return;
+    }
+    const u32 shift = USE_WINDOW_BITS - block_shift;
+    u64 gpu_owned_bytes = 0;
+    size_t num_frees = 0;
+    const size_t num_checks = std::min(MAX_CHECKS, arena_allocations.size());
+    for (size_t i = 0; i < num_checks && num_frees < MAX_FREES; ++i) {
+        if (reclaim_cursor >= arena_allocations.size()) {
+            reclaim_cursor = 0;
+        }
+        auto& allocation = arena_allocations[reclaim_cursor];
+        bool idle = true;
+        bool gpu_owned = false;
+        for (const auto& range : allocation.ranges) {
+            for (u64 window = range.start >> shift; window <= (range.end - 1) >> shift; ++window) {
+                idle &= frame_counter - arena_last_used[window] > IDLE_FRAMES;
+            }
+            const VAddr address = range.start << block_shift;
+            const u64 size = (range.end - range.start) << block_shift;
+            gpu_owned |= idle && (IsRegionGpuModified(address, size) ||
+                                  gpu_modified_ranges.Intersects(address, size));
+        }
+        if (!idle || gpu_owned) {
+            gpu_owned_bytes += idle ? allocation.size : 0;
+            ++reclaim_cursor;
+            continue;
+        }
+        for (const auto& range : allocation.ranges) {
+            const VAddr address = range.start << block_shift;
+            const u64 size = (range.end - range.start) << block_shift;
+            const auto* arena = address_space[address >> ARENA_PAGE_BITS];
+            // The next use has to upload the range from guest memory again.
+            memory_tracker->MarkRegionAsCpuModified(address, size);
+            resident_ranges.Remove(range.start, range.end);
+            BindsForArena(arena)->binds.push_back(vk::SparseMemoryBind{
+                .resourceOffset = arena->Offset(address),
+                .size = size,
+            });
+            runtime.FillBuffer(bda_pagetable_buffer.get(), range.start * sizeof(vk::DeviceAddress),
+                               (range.end - range.start) * sizeof(vk::DeviceAddress), 0u);
+        }
+        // Runs once the submission that waits for the unbind has completed.
+        scheduler.DeferOperation([device = instance.GetDevice(), memory = allocation.memory] {
+            device.freeMemory(memory);
+        });
+        VramReclaim::arena_freed_bytes.fetch_add(allocation.size, std::memory_order_relaxed);
+        VramReclaim::arena_bytes.fetch_sub(allocation.size, std::memory_order_relaxed);
+        VramReclaim::arena_allocations.fetch_sub(1, std::memory_order_relaxed);
+        if (reclaim_cursor + 1 != arena_allocations.size()) {
+            allocation = std::move(arena_allocations.back());
+        }
+        arena_allocations.pop_back();
+        ++num_frees;
+    }
+    VramReclaim::arena_gpu_owned_bytes.store(gpu_owned_bytes, std::memory_order_relaxed);
+    if (num_frees != 0) {
+        // Submit now: one sparse bind batch must not hold an unbind and a new bind of one range.
+        Vulkan::SubmitInfo info{};
+        scheduler.Flush(info);
     }
 }
 
@@ -221,6 +316,7 @@ bool BufferCache::InlineData(VAddr address, const void* data, u32 num_bytes) {
         return true;
     }
     const auto* arena = GetArena(first_block, last_block);
+    TouchArena(first_block, last_block);
     runtime.InlineData(arena, arena->Offset(address), data, num_bytes);
     if (VideoCore::Perf::draw_trace.load(std::memory_order_relaxed)) {
         VideoCore::Perf::DrawLog(fmt::format("inline f{} addr {:#x} size {} gpu-patched",
@@ -437,6 +533,7 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+    dma_used = true;
     fault_process_pending = true;
     for (const auto& range : resident_ranges) {
         const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
@@ -501,6 +598,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
+    TouchArena(first_block, last_block);
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
@@ -521,6 +619,13 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .memoryTypeIndex = arena_memory_type_index,
     };
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+    auto& allocation =
+        arena_allocations.emplace_back(ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
+    for (const auto& range : bind_ranges) {
+        allocation.ranges.push_back(range);
+    }
+    VramReclaim::arena_bytes.fetch_add(alloc_info.allocationSize, std::memory_order_relaxed);
+    VramReclaim::arena_allocations.fetch_add(1, std::memory_order_relaxed);
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =
@@ -690,13 +795,22 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     const u64 signal_tick = memory_semaphore.NextTick();
     const auto signal_sema = memory_semaphore.Handle();
 
+    // nhlport: separate bind batches may complete out of order. With the arena reclaim an unbind
+    // and a later bind can name the same range, so each batch waits for the previous one.
+    const u64 wait_tick = signal_tick - 1;
+    const u32 num_waits = VramReclaim::Enabled(VramReclaim::Arena) && wait_tick != 0 ? 1u : 0u;
+
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
+        .waitSemaphoreValueCount = num_waits,
+        .pWaitSemaphoreValues = &wait_tick,
         .signalSemaphoreValueCount = 1u,
         .pSignalSemaphoreValues = &signal_tick,
     };
 
     const vk::BindSparseInfo sparse_info = {
         .pNext = &timeline_si,
+        .waitSemaphoreCount = num_waits,
+        .pWaitSemaphores = &signal_sema,
         .bufferBindCount = static_cast<u32>(buffer_binds.size()),
         .pBufferBinds = buffer_binds.data(),
         .signalSemaphoreCount = 1u,

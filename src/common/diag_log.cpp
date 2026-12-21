@@ -259,6 +259,7 @@ struct State {
     GuestMemProbe guest_probe;
     WindowProbe window_probe;
     HostCacheProbe host_cache_probe;
+    VramDetailProbe vram_detail_probe;
     GpuRefreshProbe gpu_refresh_probe;
     std::thread gpu_poll;
     std::atomic<bool> gpu_poll_stop{false};
@@ -796,11 +797,13 @@ std::string MemoryLine(State& s, const ProcMem& pm, u64 pf_delta, double interva
     VramProbe vram;
     GuestMemProbe guest;
     HostCacheProbe host;
+    VramDetailProbe detail;
     {
         std::scoped_lock lk{s.probe_mutex};
         vram = s.vram_probe;
         guest = s.guest_probe;
         host = s.host_cache_probe;
+        detail = s.vram_detail_probe;
     }
     if (vram) {
         const auto [used, budget] = vram();
@@ -815,6 +818,9 @@ std::string MemoryLine(State& s, const ProcMem& pm, u64 pf_delta, double interva
     if (host) {
         const auto [bytes, images] = host();
         out += fmt::format(" | texture cache {} MB in {} images", bytes >> 20, images);
+    }
+    if (detail) {
+        out += " | " + detail();
     }
     return out;
 }
@@ -1275,7 +1281,7 @@ void Init() {
         "NHLPORT_GPU_CLOCK",   "NHLPORT_READBACK_DRAIN", "NHLPORT_STREAMED",
         "NHLPORT_MIP_MEMO",    "NHLPORT_GPU_INVAL_SMALL", "NHLPORT_META_ERASE",
         "NHLPORT_WRITEDATA_FAULT", "NHLPORT_VTX_KILL",   "NHLPORT_DIAG_FRAMES",
-        "NHLPORT_DIAG_INTERVAL",
+        "NHLPORT_DIAG_INTERVAL", "NHLPORT_VRAM_GC",
     };
     std::string env_line;
     for (const char* name : env_names) {
@@ -1648,6 +1654,12 @@ void SetHostCacheProbe(HostCacheProbe probe) {
     State& s = S();
     std::scoped_lock lk{s.probe_mutex};
     s.host_cache_probe = std::move(probe);
+}
+
+void SetVramDetailProbe(VramDetailProbe probe) {
+    State& s = S();
+    std::scoped_lock lk{s.probe_mutex};
+    s.vram_detail_probe = std::move(probe);
 }
 
 void SetGpuRefreshProbe(GpuRefreshProbe probe) {

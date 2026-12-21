@@ -145,6 +145,8 @@ void SetVramProbe(VramProbe probe);
 void SetGuestMemProbe(GuestMemProbe probe);
 void SetWindowProbe(WindowProbe probe);
 void SetHostCacheProbe(HostCacheProbe probe);
+using VramDetailProbe = std::function<std::string()>; ///< where the video memory went
+void SetVramDetailProbe(VramDetailProbe probe);
 /// Polled every 2 ms by a diag thread so GPU completions are observed promptly (busy estimate).
 void SetGpuRefreshProbe(GpuRefreshProbe probe);
 

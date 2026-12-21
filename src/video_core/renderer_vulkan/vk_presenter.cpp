@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/vram_reclaim.h"
 
 #include <algorithm>
 #include <array>
@@ -508,6 +509,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
                                    static_cast<u32>(window.GetHeight())};
     });
     Diag::SetHostCacheProbe([this] { return texture_cache.GetDiagUsage(); });
+    Diag::SetVramDetailProbe(&VideoCore::VramReclaim::DiagLine);
     Diag::SetGpuRefreshProbe([this] { draw_scheduler.GetWorkSemaphore()->Refresh(); });
 }
 

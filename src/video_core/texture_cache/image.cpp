@@ -121,6 +121,9 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};
     size_bytes = alloc_info.size;
+    VkMemoryPropertyFlags memory_flags{};
+    vmaGetMemoryTypeProperties(allocator, alloc_info.memoryType, &memory_flags);
+    in_system_memory = (memory_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0;
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
