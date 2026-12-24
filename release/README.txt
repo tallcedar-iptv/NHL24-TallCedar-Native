@@ -1,4 +1,6 @@
-﻿NHL24 PC - ready-to-run package
+﻿NHL24 PC v1.1.0 — Tallcedar-native build (HajDEO v0.9.5 + hilals v1.0.2 + VRAM reclaim memory fix)
+
+NHL24 PC - ready-to-run package
 ================================
 1. Keep this folder together (nhl24.exe, launcher.exe, *.dll, *.png, user\).
    Put it somewhere you can write to (not Program Files), path without special characters is safest.
@@ -21,7 +23,7 @@ quality mode and the output size in the launcher. The frame rate cap (60/90/120/
 (experimental) are also set in the launcher.
 
 Source, documentation and issues: Tallcedar-native build (HajDEO/nhl24pc v0.9.5 + hilals/nhl24pc v1.0.2 +
-VRAM reclaim); fork: https://github.com/tallcedar-iptv/OT-NHL24-Memfix-Utah; upstream:
+VRAM reclaim); fork: https://github.com/tallcedar-iptv/NHL24-TallCedar-Native; upstream:
 https://github.com/HajDEO/nhl24pc and https://github.com/hilals/nhl24pc
 
 Slovensky: spustite launcher.exe, cez "Install PKG" vyberte PKG základnej hry NHL 24 v01.00 (update 1.60
