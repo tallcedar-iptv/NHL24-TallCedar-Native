@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 extern Frontend::WindowSDL* g_window;
@@ -2098,8 +2099,17 @@ int PS4_SYSV_ABI sceGnmSqttWaitForEvent() {
 // input. Hold the submitting thread until the presenter is within kMaxFlipsInFlight flips of it.
 static std::atomic<u64> cpu_flip_submits{0};
 
+// NHLPORT_MAX_FLIPS_IN_FLIGHT=1 lowers the limit from the default 2. With the fast host GPU the
+// queue is otherwise always full, so every frame waits there: 1 shows the player's input one
+// refresh (16.7 ms at 60 Hz) sooner, with one frame less in reserve against a slow frame.
+// Higher values are not accepted: the game deadlocks with more flips outstanding.
 static void ThrottleFlipSubmit(u32 vo_handle) {
-    constexpr u64 kMaxFlipsInFlight = 2;
+    static const u64 kMaxFlipsInFlight = [] {
+        const char* value = std::getenv("NHLPORT_MAX_FLIPS_IN_FLIGHT");
+        const u64 limit = value != nullptr && value[0] == '1' && value[1] == '\0' ? 1 : 2;
+        LOG_INFO(Lib_GnmDriver, "flip throttle: max flips in flight {}", limit);
+        return limit;
+    }();
     constexpr auto kMaxWait = std::chrono::milliseconds(200);
     const auto t0 = std::chrono::steady_clock::now();
     VideoOut::FlipStatus status{};
