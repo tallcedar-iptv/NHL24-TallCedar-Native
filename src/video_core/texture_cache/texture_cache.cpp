@@ -1247,6 +1247,12 @@ bool TextureCache::MayProbeImage(const Image& image) const {
         image.usage.render_target) {
         return false;
     }
+    // Player portraits can be swapped for another picture right after upload, so what a download
+    // would show is not what the guest memory holds: never remember their hashes.
+    if (info.size.width == 512 && info.size.height == 340 &&
+        info.pixel_format == vk::Format::eBc3UnormBlock) {
+        return false;
+    }
     if (info.resources.layers > 1) {
         const std::string fmt = vk::to_string(info.pixel_format);
         for (const auto& r : GetBlankRules()) {
