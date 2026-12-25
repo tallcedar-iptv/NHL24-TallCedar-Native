@@ -3,6 +3,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdlib>
 #include <ctime>
 #include <string>
 #include <thread>
@@ -110,17 +112,73 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
     SetThreadPriority(handle, windows_priority);
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+namespace {
+
+// nhlport: one high resolution waitable timer per thread. The timer that used to be created for
+// every call has no CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, so each guest usleep/nanosleep was
+// rounded up to the next system timer tick (1 ms at best, 15.6 ms when nothing raised it).
+struct SleepTimer {
+    HANDLE handle;
+
+    SleepTimer() {
+        handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+        if (handle == nullptr) {
+            handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }
+    }
+
+    ~SleepTimer() {
+        if (handle != nullptr) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+// NHLPORT_PRECISE_SLEEP=0 restores the timer created per call (for A/B comparisons).
+bool LegacySleep() {
+    static const bool legacy = [] {
+        const char* value = std::getenv("NHLPORT_PRECISE_SLEEP");
+        return value != nullptr && value[0] == '0';
+    }();
+    return legacy;
+}
+
+} // namespace
+
 bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    const bool interruptible) {
     const auto begin_sleep = std::chrono::high_resolution_clock::now();
 
-    LARGE_INTEGER interval{
-        .QuadPart = -1 * (duration.count() / 100u),
-    };
-    HANDLE timer = ::CreateWaitableTimer(NULL, TRUE, NULL);
-    SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
-    const auto ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
-    ::CloseHandle(timer);
+    DWORD ret;
+    if (LegacySleep()) {
+        LARGE_INTEGER interval{
+            .QuadPart = -1 * (duration.count() / 100u),
+        };
+        HANDLE timer = ::CreateWaitableTimer(NULL, TRUE, NULL);
+        SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
+        ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
+        ::CloseHandle(timer);
+    } else if (duration.count() <= 0) {
+        ret = SleepEx(0, interruptible) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : WAIT_OBJECT_0;
+    } else {
+        thread_local SleepTimer timer;
+        LARGE_INTEGER due_time{
+            .QuadPart = -std::max<LONGLONG>(1, duration.count() / 100),
+        };
+        if (timer.handle != nullptr &&
+            SetWaitableTimerEx(timer.handle, &due_time, 0, nullptr, nullptr, nullptr, 0)) {
+            ret = WaitForSingleObjectEx(timer.handle, INFINITE, interruptible);
+        } else {
+            const auto ms = static_cast<DWORD>((duration.count() + 999'999) / 1'000'000);
+            ret = SleepEx(ms, interruptible) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION
+                                                                   : WAIT_OBJECT_0;
+        }
+    }
 
     if (remaining) {
         const auto end_sleep = std::chrono::high_resolution_clock::now();
@@ -128,6 +186,54 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
         *remaining = duration > sleep_time ? duration - sleep_time : std::chrono::nanoseconds(0);
     }
     return ret == WAIT_OBJECT_0;
+}
+
+void ConfigureProcessTimers() {
+    // Windows 11 stops honouring a raised timer resolution for processes it decides to throttle
+    // (window occluded, efficiency mode on battery); opt out of that and of execution speed
+    // throttling, then ask for 1 ms ourselves instead of relying on SDL having done it.
+    struct PowerThrottlingState {
+        ULONG Version;
+        ULONG ControlMask;
+        ULONG StateMask;
+    };
+    constexpr ULONG execution_speed = 0x1;
+    constexpr ULONG ignore_timer_resolution = 0x4;
+    constexpr int process_power_throttling = 4;
+    using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+    using NtQueryTimerResolutionFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
+    using NtSetTimerResolutionFn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
+
+    bool throttling_off = false;
+    if (const auto set_info = reinterpret_cast<SetProcessInformationFn>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"))) {
+        PowerThrottlingState state{
+            .Version = 1,
+            .ControlMask = execution_speed | ignore_timer_resolution,
+            .StateMask = 0,
+        };
+        throttling_off =
+            set_info(GetCurrentProcess(), process_power_throttling, &state, sizeof(state)) != FALSE;
+    }
+
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query =
+        reinterpret_cast<NtQueryTimerResolutionFn>(GetProcAddress(ntdll, "NtQueryTimerResolution"));
+    const auto set =
+        reinterpret_cast<NtSetTimerResolutionFn>(GetProcAddress(ntdll, "NtSetTimerResolution"));
+    ULONG coarsest = 0, finest = 0, current = 0;
+    if (query == nullptr || set == nullptr || query(&coarsest, &finest, &current) < 0) {
+        LOG_WARNING(Core, "Timer resolution unknown, power throttling opt-out {}",
+                    throttling_off ? "set" : "failed");
+        return;
+    }
+    const ULONG before = current;
+    set(std::max<ULONG>(finest, 10'000), TRUE, &current);
+    LOG_INFO(Core,
+             "Timer resolution {:.2f} ms (was {:.2f} ms, finest {:.2f} ms), sleeps {}, power "
+             "throttling opt-out {}",
+             current / 1e4, before / 1e4, finest / 1e4,
+             LegacySleep() ? "legacy" : "high resolution", throttling_off ? "set" : "failed");
 }
 
 #else
@@ -169,6 +275,8 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
     }
     return ret == 0 || errno != EINTR;
 }
+
+void ConfigureProcessTimers() {}
 
 #endif
 

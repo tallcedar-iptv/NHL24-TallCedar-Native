@@ -29,6 +29,9 @@ void SetThreadName(void* thread, const char* name);
 bool AccurateSleep(std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    bool interruptible);
 
+/// Process-wide timer setup: on Windows a 1 ms timer resolution that Windows 11 keeps.
+void ConfigureProcessTimers();
+
 class AccurateTimer {
     std::chrono::nanoseconds target_interval{};
     std::chrono::nanoseconds total_wait{};
