@@ -48,6 +48,8 @@ Diagnostics: run with `NHLPORT_DIAG=1` for the memory-detail line in the overlay
 
 The emulator looks for `user\` next to `nhl24.exe` (on Windows it ignores `NHLPORT_USER_DIR`). Do not start a bare copy of `nhl24.exe` without its `user\` folder.
 
+The CPU needs AVX2 (x86-64-v3: Intel Haswell or AMD Excavator and newer), because the build uses `-march=x86-64-v3`.
+
 1. Point `user\game_path.txt` at your game's `eboot.bin`. The path must **not contain spaces** (e.g. `S:\NHL24\game\eboot.bin` — copy the game to a plain-letter path if needed).
 2. Keep `user\patches\nhl24.xml` in place (ships under `release\user\patches\`).
 3. Run `nhl24.exe`, or use `launcher.exe` (built from `launcher\Launcher.cs`) to pick the PKG and settings.
