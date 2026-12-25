@@ -195,6 +195,7 @@ public:
     u64 streamed_refresh_frame{~u64{0}};
     u64 reclaim_check_tick{};  ///< nhlport: last GC tick that looked at reclaiming this image
     u64 gpu_write_tick{};      ///< nhlport: last GC tick this image was bound for writing
+    u64 buffer_write_tick{};   ///< nhlport: last GC tick a GPU buffer write overlapped this image
 
     struct {
         u32 texture : 1;

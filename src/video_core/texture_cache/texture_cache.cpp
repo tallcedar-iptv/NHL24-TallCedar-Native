@@ -1655,6 +1655,7 @@ void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
         return; // v0.9.5: no guest hash is recorded for GPU-written buffers
     }
     ForEachImageInRegion(addr, size, [&](ImageId image_id, Image& image) {
+        image.buffer_write_tick = gc_tick;
         if (image.gpu_hash == 0) {
             // Read backing pages directly, without faulting through the guest readback path.
             image.gpu_hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
@@ -2834,7 +2835,9 @@ void TextureCache::GarbageCollectImages() {
         image.flags |= ImageFlagBits::Collected;
         const auto image_id = slot_images.GetSlotId(image);
         if (download) {
-            if (image.gpu_hash != 0) {
+            // The buffer cache can only hold newer data if a buffer write came after the image's
+            // own last GPU write; otherwise the image is the last writer and is written back.
+            if (image.gpu_hash != 0 && image.buffer_write_tick >= image.gpu_write_tick) {
                 buffer_cache.ReadMemory(image.info.guest_address, image.info.guest_size, false,
                                         true);
                 maybe_download.push_back(image_id);
