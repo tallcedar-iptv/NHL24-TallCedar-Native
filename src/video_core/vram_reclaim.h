@@ -14,14 +14,19 @@
 // nhlport: optional reclaim of video memory that upstream never gives back.
 // NHLPORT_VRAM_GC is a bit mask of the features below; the default is 1 (the memory fix:
 // superseded-image reclaim plus the backported tiled-image download-back GC / edge hashes).
-// 0 turns the memory fix off. Bit 2 (4) is the experimental sparse-arena reclaim, opt-in only:
-// it stops by itself once a bound shader reads the arenas by raw address (dma_used), and its
-// bind-batch wait chain only starts after it has actually queued an unbind.
+// 0 turns the memory fix off. Bit 1 (2) is opt-in and needs bit 0 (NHLPORT_VRAM_GC=3): idle
+// GPU-written depth+stencil images are freed after their depth is written back; their stencil is
+// dropped, as the texture cache never uploads stencil from guest memory. Bit 2 (4) is the
+// experimental sparse-arena reclaim, opt-in only: it stops by itself once a bound shader reads the
+// arenas by raw address (dma_used), and its bind-batch wait chain only starts after it has
+// actually queued an unbind.
 namespace VideoCore::VramReclaim {
 
 enum Feature : u32 {
     /// The memory fix: superseded-image reclaim + backported download-back GC/edge hashes.
     Superseded = 1 << 0,
+    /// Opt-in: download the depth of idle GPU-written depth+stencil images and free them.
+    Stuck = 1 << 1,
     /// Experimental, opt-in: unbind and free idle blocks of the sparse buffer arena.
     Arena = 1 << 2,
 };
@@ -29,7 +34,7 @@ enum Feature : u32 {
 inline u32 Mask() {
     static const u32 mask = [] {
         const char* env = std::getenv("NHLPORT_VRAM_GC");
-        constexpr u32 supported = Superseded | Arena;
+        constexpr u32 supported = Superseded | Stuck | Arena;
         constexpr u32 default_mask = Superseded;
         const u32 requested =
             env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 0)) : default_mask;

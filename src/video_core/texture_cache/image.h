@@ -119,9 +119,11 @@ struct Image : public Common::LRUNode<> {
         return True(flags & ImageFlagBits::GpuModified) && False(flags & ImageFlagBits::Dirty);
     }
 
-    /// True when the image can be downloaded back to guest memory and then freed.
-    bool CanBeDownloaded() const {
-        return SafeToDownload() && info.num_samples == 1 && !info.props.has_stencil &&
+    /// True when the image can be downloaded back to guest memory and then freed. With
+    /// drop_stencil, a depth+stencil image qualifies too: only its depth aspect is downloaded.
+    bool CanBeDownloaded(bool drop_stencil = false) const {
+        return SafeToDownload() && info.num_samples == 1 &&
+               (!info.props.has_stencil || drop_stencil) &&
                IsVulkanFormatCompatible(info.pixel_format, backing->image.image_ci.format);
     }
 
