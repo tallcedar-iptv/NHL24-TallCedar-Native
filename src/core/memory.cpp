@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
+
 #include "common/diag_log.h"
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -339,7 +341,18 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
                 const u64 phys_offset =
                     std::max<u64>(phys_mapping.base, phys_addr) - phys_mapping.base;
                 const VAddr addr_in_vma = mapping.base + offset_in_vma + phys_offset;
-                const u64 unmap_size = std::min<u64>(phys_mapping.size - phys_offset, size);
+                // nhlport: end at the end of the released range, not `size` bytes past the start
+                // of the overlap (shadPS4 #5462). NHLPORT_FREE_OVERUNMAP=1 restores the old
+                // length; default off.
+                static const bool old_length = [] {
+                    const char* value = std::getenv("NHLPORT_FREE_OVERUNMAP");
+                    return value != nullptr && value[0] == '1';
+                }();
+                const u64 unmap_size =
+                    old_length ? std::min<u64>(phys_mapping.size - phys_offset, size)
+                               : std::min<u64>(phys_mapping.base + phys_mapping.size,
+                                               phys_addr + size) -
+                                     (phys_mapping.base + phys_offset);
 
                 // Unmapping might erase from vma_map. We can't do it here.
                 remove_list.emplace_back(addr_in_vma, unmap_size);

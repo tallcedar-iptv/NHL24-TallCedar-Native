@@ -9,7 +9,9 @@ one Tallcedar-native build:
 | **VRAM reclaim memory fix** | stops VRAM creeping over 2–3 full-game sessions |
 | **hilals/nhl24pc `v1.0.2`** | NVIDIA DLSS (SR + DLAA), up to 144 FPS cap, PS4 Pro mode, cutscene black-bar fix, Utah Mammoth branding/crests, `user\texture_override\*.dds` loader, startup/crash/freeze fixes |
 
-**Current build:** `NHL24 PC v1.1.0` — the same emulator build used by Overtime NHL 24 (release `v0.1.20` onward / current Overtime `v0.1.22`). The emulator has its own version series, separate from the Overtime app versions.
+**Current build:** `NHL24 PC v1.1.0` — the same emulator build used by Overtime NHL 24 (releases `v0.1.20` through `v0.1.27`). The emulator has its own version series, separate from the Overtime app versions.
+
+**Source is ahead of the released exe.** `combined` holds changes made after `v1.1.0` was built (frame pacing, shader cache writes, memory-fix coverage, Utah text and texture handling, Linux build). The `release\` exe does not contain them, and `release\README.md` describes the exe as released.
 
 ## Ready-to-run release
 
@@ -45,6 +47,8 @@ Diagnostics: run with `NHLPORT_DIAG=1` for the memory-detail line in the overlay
 ## Running
 
 The emulator looks for `user\` next to `nhl24.exe` (on Windows it ignores `NHLPORT_USER_DIR`). Do not start a bare copy of `nhl24.exe` without its `user\` folder.
+
+The CPU needs AVX2 (x86-64-v3: Intel Haswell or AMD Excavator and newer), because the build uses `-march=x86-64-v3`.
 
 1. Point `user\game_path.txt` at your game's `eboot.bin`. The path must **not contain spaces** (e.g. `S:\NHL24\game\eboot.bin` — copy the game to a plain-letter path if needed).
 2. Keep `user\patches\nhl24.xml` in place (ships under `release\user\patches\`).

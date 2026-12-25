@@ -14,7 +14,7 @@ NHL24 PC - ready-to-run package
 4. The game needs about half a minute before its first picture appears: the emulator first prepares
    the game code (this also protects against the 0xc0000005 crashes of older versions).
 
-Requirements: Windows 10/11 x64, a Vulkan 1.3 GPU with current drivers (NVIDIA GTX 10xx+/RTX, AMD RDNA),
+Requirements: Windows 10/11 x64, a CPU with AVX2, a Vulkan 1.3 GPU with current drivers (NVIDIA GTX 10xx+/RTX, AMD RDNA),
 8 GB RAM (16 GB recommended), ~40 GB disk for the extracted game. A gamepad (Xbox/DualShock/DualSense)
 works out of the box; keyboard mapping is in user\input_config\default.ini.
 
