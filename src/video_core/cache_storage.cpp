@@ -15,6 +15,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -313,7 +315,40 @@ void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u
     }
 }
 
+void DataBase::Prefetch() {
+    const char* setting = std::getenv("NHLPORT_CACHE_PREFETCH");
+    if (!opened || EmulatorSettings.IsPipelineCacheArchived() ||
+        (setting != nullptr && setting[0] == '0')) {
+        return;
+    }
+    auto files = std::make_shared<std::vector<std::filesystem::path>>();
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it{cache_path, ec}, end; !ec && it != end;
+         it.increment(ec)) {
+        files->push_back(it->path());
+    }
+
+    // The time goes into waiting for the disk and the virus scanner, not into the CPU.
+    constexpr size_t NumThreads = 8;
+    auto next = std::make_shared<std::atomic<size_t>>(0);
+    for (size_t thread = 0; thread < NumThreads; ++thread) {
+        prefetchers.emplace_back([files, next](std::stop_token stop) {
+            std::vector<char> buffer(64 * 1024);
+            while (!stop.stop_requested()) {
+                const size_t index = next->fetch_add(1);
+                if (index >= files->size()) {
+                    break;
+                }
+                std::ifstream file{(*files)[index], std::ios::binary};
+                while (file.read(buffer.data(), buffer.size())) {
+                }
+            }
+        });
+    }
+}
+
 void DataBase::FinishPreload() {
+    prefetchers.clear(); // Asks them to stop and joins them.
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_writer_init_from_reader(&zip_ar, cache_path.string().c_str());
         ar_is_read_only = false;

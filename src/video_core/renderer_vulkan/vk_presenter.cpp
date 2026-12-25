@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
 #include <utility>
 #include "common/diag_log.h"
 #include "common/debug.h"
@@ -502,8 +503,13 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     dlss_settings.enable = EmulatorSettings.IsDlssEnabled();
     dlss_settings.quality = EmulatorSettings.GetDlssQuality();
     dlss_settings.sharpness = static_cast<float>(EmulatorSettings.GetDlssSharpness()) / 1000.f;
-    dlss_pass.Initialize(instance.GetInstance(), instance.GetPhysicalDevice(), device,
-                         instance.GetAllocator(), num_images);
+    // Loading the DLSS bridge and NGX takes a moment at every start, and nothing uses it while
+    // DLSS is off. NHLPORT_DLSS_INIT_ALWAYS=1 loads it regardless.
+    const char* init_always = std::getenv("NHLPORT_DLSS_INIT_ALWAYS");
+    if (dlss_settings.enable || (init_always != nullptr && init_always[0] == '1')) {
+        dlss_pass.Initialize(instance.GetInstance(), instance.GetPhysicalDevice(), device,
+                             instance.GetAllocator(), num_images);
+    }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
 
     const auto extent = swapchain.GetExtent();
