@@ -179,6 +179,12 @@ jobs:
         echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
         echo "shorthash=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
+    # ccache-action installs ccache with unzip, which the windows-2022 image's Git bash lacks
+    # (exit 127); with ccache already on PATH the action skips its own install.
+    - name: Install ccache
+      shell: pwsh
+      run: choco install ccache --no-progress -y
+
     - name: Cache CMake Build
       uses: hendrikmuhs/ccache-action@v1.2.21
       env:
