@@ -52,6 +52,11 @@ public:
     /// returns how many intervals were dropped.
     u64 DropBacklog();
 
+    /// Counts time spent outside Start() (e.g. waiting for other work) against the next wait.
+    void Spend(std::chrono::nanoseconds time) {
+        total_wait -= time;
+    }
+
     std::chrono::nanoseconds GetTotalWait() const {
         return total_wait;
     }

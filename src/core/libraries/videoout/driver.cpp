@@ -679,14 +679,17 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 
     LOG_DEBUG(Lib_VideoOut, "flip submitted: index={} arg={} eop={} pending={}", index, flip_arg,
               is_eop, port->flip_status.flip_pending_num);
-    std::scoped_lock lock{mutex};
-    requests.push({
-        .frame = frame,
-        .port = port,
-        .flip_arg = flip_arg,
-        .index = index,
-        .eop = is_eop,
-    });
+    {
+        std::scoped_lock lock{mutex};
+        requests.push({
+            .frame = frame,
+            .port = port,
+            .flip_arg = flip_arg,
+            .index = index,
+            .eop = is_eop,
+        });
+    }
+    request_cv.notify_one();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -730,8 +733,66 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    // nhlport: GPU.flip_when_ready (NHLPORT_FLIP_WHEN_READY=0/1 overrides) shows a finished frame
+    // right away instead of at the next vblank tick, still at most one per FPS-cap interval.
+    // A frame that misses a tick by a little no longer waits a whole interval, and the game gets
+    // its display buffer back that much sooner. Vblank events stay on the tick grid.
+    const bool flip_when_ready = [] {
+        if (const char* value = std::getenv("NHLPORT_FLIP_WHEN_READY");
+            value != nullptr && *value) {
+            return value[0] == '1';
+        }
+        return EmulatorSettings.IsFlipWhenReady();
+    }();
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last_flip{};
+    const auto min_flip_interval = [&] {
+        const u64 vblanks_per_flip =
+            EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
+        return vblank_period * vblanks_per_flip;
+    };
+    const auto flip_now = [&](const Request& request) {
+        last_flip = Clock::now();
+        Flip(request);
+        FRAME_END;
+    };
+
     u32 trigger_poll = 0;
     while (!token.stop_requested()) {
+        if (flip_when_ready && !DebugState.IsGuestThreadsPaused()) {
+            // Until shortly before the next tick, flip requests as they arrive. The last 2 ms are
+            // left to timer.Start() so the tick itself stays precise.
+            const auto begin = Clock::now();
+            const auto stop_at = begin + timer.GetTotalWait() - std::chrono::milliseconds(2);
+            const auto min_interval = min_flip_interval();
+            std::unique_lock lock{mutex};
+            while (!token.stop_requested()) {
+                const auto now = Clock::now();
+                if (!requests.empty()) {
+                    const auto flip_at = last_flip + min_interval;
+                    if (now >= flip_at) {
+                        const auto request = requests.front();
+                        requests.pop();
+                        lock.unlock();
+                        flip_now(request);
+                        lock.lock();
+                        continue;
+                    }
+                    if (flip_at < stop_at) {
+                        lock.unlock();
+                        Common::AccurateSleep(flip_at - now, nullptr, false);
+                        lock.lock();
+                        continue;
+                    }
+                }
+                if (now >= stop_at) {
+                    break;
+                }
+                request_cv.wait_until(lock, stop_at);
+            }
+            lock.unlock();
+            timer.Spend(Clock::now() - begin);
+        }
         timer.Start();
 
         if (Diag::Enabled()) {
@@ -757,7 +818,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         auto& vblank_status = main_port.vblank_status;
         const u64 vblanks_per_flip =
             EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
-        if (vblank_status.count % vblanks_per_flip == 0) {
+        // With flip_when_ready a frame may have been shown just before this tick; keep the cap.
+        const bool flip_allowed = !flip_when_ready || Clock::now() + std::chrono::milliseconds(1) >=
+                                                          last_flip + min_flip_interval();
+        if (vblank_status.count % vblanks_per_flip == 0 && flip_allowed) {
             const auto request = receive_request();
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -769,8 +833,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     }
                 }
             } else {
-                Flip(request);
-                FRAME_END;
+                flip_now(request);
             }
         }
 
