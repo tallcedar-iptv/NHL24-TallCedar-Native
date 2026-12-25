@@ -58,7 +58,8 @@ jobs:
           libasound2-dev libdecor-0-dev libgles2-mesa-dev libglfw3-dev \
           libopenal-dev libpulse-dev libudev-dev libwayland-dev libx11-dev \
           libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxkbcommon-dev \
-          libxrandr-dev libxss-dev libxtst-dev python3-tk desktop-file-utils appstream curl xvfb
+          libxrandr-dev libxss-dev libxtst-dev python3-tk desktop-file-utils appstream curl xvfb \
+          libvulkan1 mesa-vulkan-drivers
 
     - name: Cache CMake build
       uses: hendrikmuhs/ccache-action@v1.2.21
@@ -106,6 +107,30 @@ jobs:
         HOME="$package_dir/home" xvfb-run -a timeout 15 "$package/nhl24-launcher.py" || launcher_status=$?
         test "$launcher_status" -eq 124
         echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+    - name: Smoke-test emulator startup
+      run: |
+        version=$(sed -n 's/^#define NHLPORT_VERSION "\([^"]*\)"/\1/p' src/common/port_version.h)
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        tar -C "$scratch" -xzf "${{ steps.package.outputs.archive }}"
+        emulator="$scratch/NHL24-PC-Linux-v${version}/nhl24"
+        mkdir -p "$scratch/empty-user" "$scratch/user" "$scratch/game dir" "$scratch/xdg"
+        chmod 700 "$scratch/xdg"
+        missing_status=0
+        env -u DISPLAY -u WAYLAND_DISPLAY NHLPORT_USER_DIR="$scratch/empty-user" \
+          timeout 20 "$emulator" 2> "$scratch/missing.txt" || missing_status=$?
+        test "$missing_status" -ne 0 && test "$missing_status" -ne 124
+        grep -q 'game files were not found' "$scratch/missing.txt"
+        head -c 4096 /dev/zero > "$scratch/game dir/eboot.bin"
+        printf '%s\n' "$scratch/game dir/eboot.bin" > "$scratch/user/game_path.txt"
+        NHLPORT_USER_DIR="$scratch/user" XDG_RUNTIME_DIR="$scratch/xdg" \
+          VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" \
+          xvfb-run -a timeout 60 "$emulator" > "$scratch/startup.txt" 2>&1 || true
+        grep -q 'Presenter constructor finished successfully' "$scratch/startup.txt" || {
+          tail -40 "$scratch/startup.txt"
+          exit 1
+        }
 
     - name: Upload Linux artifact
       uses: actions/upload-artifact@v7
