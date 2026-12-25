@@ -84,6 +84,9 @@ public:
     u64 Flush();
     void Finish();
     void OnSubmit();
+    /// nhlport: runs the memory maintenance of OnSubmit when the game has not submitted "done" for
+    /// a while and video memory is short. Returns true when it ran.
+    bool MaintainBetweenSubmitDones();
     void OnFence();
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
@@ -155,6 +158,7 @@ private:
     VideoCore::TextureCache texture_cache;
     AmdGpu::Liverpool* liverpool;
     Core::MemoryManager* memory;
+    u64 last_maintenance_frame{}; ///< nhlport: flip count at the last memory maintenance
     boost::icl::interval_set<VAddr> mapped_ranges;
     Common::SharedFirstMutex mapped_ranges_mutex;
     PipelineCache pipeline_cache;
