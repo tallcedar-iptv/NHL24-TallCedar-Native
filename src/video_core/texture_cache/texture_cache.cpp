@@ -3050,13 +3050,14 @@ void TextureCache::RunGarbageCollector() {
 }
 
 // nhlport: GarbageCollectImages cannot free a tiled image the GPU wrote: its only copy is in video
-// memory. Such an image is dropped here once a newer GPU-written image took over most of the same
-// guest memory: on the console those bytes are gone, so the old image is no longer valid. Every
-// other GPU-written image stays.
+// memory. Such an image is dropped here once newer GPU-written images together took over at least
+// SUPERSEDED_MIN_COVERAGE_PERCENT of the same guest memory: on the console those bytes are gone, so
+// the old image is no longer valid. Every other GPU-written image stays.
 static constexpr u64 SUPERSEDED_IDLE_TICKS = 60;
 static constexpr u64 RECLAIM_INTERVAL = 8;
 static constexpr u64 RECLAIM_RECHECK_TICKS = 120;
 static constexpr u32 RECLAIM_CHECKS_PER_PASS = 64;
+static constexpr u64 SUPERSEDED_MIN_COVERAGE_PERCENT = 90;
 
 void TextureCache::ReclaimGpuImages() {
     if (Diag::Enabled() && gc_tick % 300 == 0) {
@@ -3093,7 +3094,7 @@ bool TextureCache::IsSuperseded(ImageId image_id, const Image& image) {
     const auto& info = image.info;
     const VAddr image_begin = info.guest_address;
     const VAddr image_end = image_begin + info.guest_size;
-    bool superseded = false;
+    SmallVector<std::pair<VAddr, VAddr>, 8> covered;
     ForEachImageInRegion(image_begin, info.guest_size, [&](ImageId other_id, Image& other) {
         // The other image must have been bound for writing after this one was last used at all.
         if (other_id == image_id || other.gpu_write_tick <= image.tick || !other.SafeToDownload() ||
@@ -3117,10 +3118,19 @@ bool TextureCache::IsSuperseded(ImageId image_id, const Image& image) {
                        info.pixel_format != other.info.pixel_format)) {
             return;
         }
-        const u64 overlap = std::min(image_end, other_end) - std::max(image_begin, other_begin);
-        superseded |= overlap * 2 >= info.guest_size;
+        covered.emplace_back(std::max(image_begin, other_begin), std::min(image_end, other_end));
     });
-    return superseded;
+    std::sort(covered.begin(), covered.end());
+    u64 covered_bytes = 0;
+    VAddr cursor = image_begin;
+    for (const auto& [begin, end] : covered) {
+        const VAddr from = std::max(begin, cursor);
+        if (end > from) {
+            covered_bytes += end - from;
+            cursor = end;
+        }
+    }
+    return covered_bytes * 100 >= info.guest_size * SUPERSEDED_MIN_COVERAGE_PERCENT;
 }
 
 void TextureCache::UpdateImageCensus() {
