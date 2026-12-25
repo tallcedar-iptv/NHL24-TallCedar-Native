@@ -696,7 +696,19 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("shadPS4:PresentThread");
     Common::SetCurrentThreadRealtime(vblank_period);
 
-    Common::AccurateTimer timer{vblank_period};
+    // nhlport: spin the last 300 us of each wait on Windows, where even a high resolution timer
+    // wakes up a few hundred microseconds late. NHLPORT_VBLANK_SPIN_US overrides (0 = off).
+    const auto spin_tail = [] {
+        if (const char* value = std::getenv("NHLPORT_VBLANK_SPIN_US"); value != nullptr && *value) {
+            return std::chrono::microseconds(std::clamp(std::atoi(value), 0, 2000));
+        }
+#ifdef _WIN32
+        return std::chrono::microseconds(300);
+#else
+        return std::chrono::microseconds(0);
+#endif
+    }();
+    Common::AccurateTimer timer{vblank_period, spin_tail};
 
     // nhlport: after a slow tick (long present, shader compile) the timer used to make up every
     // missed interval with back-to-back ticks, handing the game a burst of vblank events and

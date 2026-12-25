@@ -9,6 +9,9 @@
 #include <string>
 #include <thread>
 #include <fmt/format.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 #include "core/libraries/fiber/fiber.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -79,7 +82,15 @@ void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
 #else
 
 void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
-    // Not implemented
+#ifdef _WIN32
+    // nhlport: every guest thread runs at normal priority too, so when all cores are busy the
+    // vblank thread waits for one to free up after its timer fires.
+    // NHLPORT_PRESENT_PRIORITY=0 keeps normal priority.
+    const char* value = std::getenv("NHLPORT_PRESENT_PRIORITY");
+    if (value == nullptr || value[0] != '0') {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+#endif
 }
 
 #endif
@@ -341,13 +352,24 @@ void SetThreadName(void* thread, const char* name) {
 
 #endif
 
-AccurateTimer::AccurateTimer(std::chrono::nanoseconds target_interval)
-    : target_interval(target_interval) {}
+AccurateTimer::AccurateTimer(std::chrono::nanoseconds target_interval,
+                             std::chrono::nanoseconds spin_tail)
+    : target_interval(target_interval), spin_tail(spin_tail) {}
 
 void AccurateTimer::Start() {
     const auto begin_sleep = std::chrono::high_resolution_clock::now();
     if (total_wait.count() > 0) {
-        AccurateSleep(total_wait, nullptr, false);
+        if (total_wait > spin_tail) {
+            AccurateSleep(total_wait - spin_tail, nullptr, false);
+        }
+        const auto deadline = begin_sleep + total_wait;
+        while (std::chrono::high_resolution_clock::now() < deadline) {
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#else
+            std::this_thread::yield();
+#endif
+        }
     }
     start_time = std::chrono::high_resolution_clock::now();
     total_wait -= std::chrono::duration_cast<std::chrono::nanoseconds>(start_time - begin_sleep);

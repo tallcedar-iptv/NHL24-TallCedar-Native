@@ -35,11 +35,14 @@ void ConfigureProcessTimers();
 class AccurateTimer {
     std::chrono::nanoseconds target_interval{};
     std::chrono::nanoseconds total_wait{};
+    std::chrono::nanoseconds spin_tail{};
 
     std::chrono::high_resolution_clock::time_point start_time;
 
 public:
-    explicit AccurateTimer(std::chrono::nanoseconds target_interval);
+    /// spin_tail: the last part of each wait is spent spinning instead of sleeping.
+    explicit AccurateTimer(std::chrono::nanoseconds target_interval,
+                           std::chrono::nanoseconds spin_tail = {});
 
     void Start();
 
