@@ -197,7 +197,9 @@ int main(int argc, char* argv[]) {
         const auto bundled_patch =
             Common::FS::GetUserPath(Common::FS::PathType::PatchesDir) / "nhl24.xml";
         if (std::filesystem::is_regular_file(bundled_patch, ec)) {
-            default_patch_file = Common::FS::PathToUTF8String(bundled_patch);
+            // By name, as "-p nhl24.xml" does: the patcher makes a path from this string in the
+            // ANSI code page on Windows, which garbles any non-ASCII character of a full path.
+            default_patch_file = Common::FS::PathToUTF8String(bundled_patch.filename());
         }
     }
 
