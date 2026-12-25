@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # NHL 24 PC - native Linux launcher. Uses nhl24-linux.py for package installation,
 # game patches, emulator configuration and launching. Python 3.8+ with Tk 8.6.
-import importlib.util, math, os, re, shutil, subprocess, sys, threading, time, zipfile
+import importlib.util, math, os, re, subprocess, sys, threading, time, zipfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 _spec = importlib.util.spec_from_file_location('nhlcore', os.path.join(HERE, 'nhl24-linux.py'))
@@ -13,10 +13,18 @@ try:
     from tkinter import font as tkfont
     from tkinter import filedialog
 except ImportError:
-    print('Нет Tkinter. Gentoo: включите USE="tk" для dev-lang/python и пересоберите:\n'
-          '  echo "dev-lang/python tk" | sudo tee -a /etc/portage/package.use/python\n'
-          '  sudo emerge -av1 dev-lang/python\n'
-          'Debian/Ubuntu: sudo apt install python3-tk   Arch: sudo pacman -S tk')
+    if os.environ.get('LANG', '').startswith('ru'):
+        print('Нет Tkinter. Gentoo: включите USE="tk" для dev-lang/python и пересоберите:\n'
+              '  echo "dev-lang/python tk" | sudo tee -a /etc/portage/package.use/python\n'
+              '  sudo emerge -av1 dev-lang/python\n'
+              'Debian/Ubuntu: sudo apt install python3-tk   Fedora: sudo dnf install python3-tkinter   '
+              'Arch: sudo pacman -S tk', file=sys.stderr)
+    else:
+        print('Python Tk support (tkinter) is missing, so the launcher window cannot open.\n'
+              'Debian/Ubuntu: sudo apt install python3-tk   Fedora: sudo dnf install python3-tkinter   '
+              'Arch: sudo pacman -S tk\n'
+              'Gentoo: add "dev-lang/python tk" to /etc/portage/package.use/python, then '
+              'sudo emerge -av1 dev-lang/python', file=sys.stderr)
     sys.exit(1)
 
 SCRIPT_ROOT = core.ROOT
