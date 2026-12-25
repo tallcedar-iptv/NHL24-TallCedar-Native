@@ -130,6 +130,11 @@ void TextureCache::ProcessDownloadImages() {
 }
 
 void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags flags) {
+    if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
+        // v0.9.5 behaviour: mip 0 only, no detiling, no edge hashes, no DiscardBufferCache.
+        DownloadImageMemoryUpstream(image_id, True(flags & DownloadMemoryFlags::Sync));
+        return;
+    }
     Image& image = slot_images[image_id];
     if (False(image.flags & ImageFlagBits::GpuModified)) {
         return;
@@ -202,6 +207,48 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
         write_data();
     } else {
         scheduler.DeferOperation(std::move(write_data));
+    }
+}
+
+void TextureCache::DownloadImageMemoryUpstream(ImageId image_id, bool sync) {
+    Image& image = slot_images[image_id];
+    if (False(image.flags & ImageFlagBits::GpuModified)) {
+        return;
+    }
+    const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
+                              image.info.resources.layers * (image.info.num_bits / 8);
+    ASSERT(download_size <= image.info.guest_size);
+    const auto download =
+        runtime.GetStagingPool().Request(download_size, MemoryType::HostCached, 16, !sync);
+    const vk::BufferImageCopy image_download = {
+        .bufferOffset = download.offset,
+        .bufferRowLength = image.info.pitch,
+        .bufferImageHeight = image.info.size.height,
+        .imageSubresource =
+            {
+                .aspectMask = image.info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
+                                                        : vk::ImageAspectFlagBits::eColor,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = image.info.resources.layers,
+            },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {image.info.size.width, image.info.size.height, image.info.size.depth},
+    };
+    runtime.DownloadImage(&image, download.buffer, std::span{&image_download, 1});
+    if (sync) {
+        scheduler.Finish();
+        download.Invalidate();
+        Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image.info.guest_address),
+                                                  download.mapped, download_size);
+    } else {
+        scheduler.DeferPriorityOperation(
+            [this, device_addr = image.info.guest_address, download, download_size] {
+                download.Invalidate();
+                Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(device_addr),
+                                                          download.mapped, download_size);
+                runtime.GetStagingPool().FreeDeferred(download);
+            });
     }
 }
 
@@ -1604,6 +1651,9 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
 }
 
 void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
+    if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
+        return; // v0.9.5: no guest hash is recorded for GPU-written buffers
+    }
     ForEachImageInRegion(addr, size, [&](ImageId image_id, Image& image) {
         if (image.gpu_hash == 0) {
             // Read backing pages directly, without faulting through the guest readback path.
@@ -2628,9 +2678,11 @@ void TextureCache::TrackImage(ImageId image_id) {
     }
     image.track_addr = image_begin;
     image.track_addr_end = image_end;
-    MarkDirtyIfEdgesModified(image);
-    image.head_hash = 0;
-    image.tail_hash = 0;
+    if (VramReclaim::Enabled(VramReclaim::Superseded)) {
+        MarkDirtyIfEdgesModified(image);
+        image.head_hash = 0;
+        image.tail_hash = 0;
+    }
 }
 
 void TextureCache::UntrackImage(ImageId image_id) {
@@ -2655,7 +2707,9 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
     }
     const auto addr = tracker.GetNextPageAddr(image_begin);
     const auto size = addr - image_begin;
-    image.head_hash = HashBackingMemory(image_begin, size);
+    if (VramReclaim::Enabled(VramReclaim::Superseded)) {
+        image.head_hash = HashBackingMemory(image_begin, size);
+    }
     tracker.UpdatePageWatchers(image_begin, size, PageOp::Untrack);
 
     image.track_addr = addr;
@@ -2676,7 +2730,9 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
     ASSERT(image.track_addr_end != 0);
     const auto addr = tracker.GetPageAddr(image_end);
     const auto size = image_end - addr;
-    image.tail_hash = HashBackingMemory(addr, size);
+    if (VramReclaim::Enabled(VramReclaim::Superseded)) {
+        image.tail_hash = HashBackingMemory(addr, size);
+    }
     image.track_addr_end = addr;
     if (image.track_addr == image.track_addr_end) {
         // This image spans only 2 pages and both are modified,
@@ -2688,6 +2744,9 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
 }
 
 void TextureCache::MarkDirtyIfEdgesModified(Image& image) {
+    if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
+        return;
+    }
     const auto image_begin = image.info.guest_address;
     const auto image_end = image.info.guest_address + image.info.guest_size;
     if (image.head_hash != 0) {
@@ -2727,6 +2786,11 @@ static bool CanReclaimImage(const Image& image) {
 }
 
 void TextureCache::GarbageCollectImages() {
+    if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
+        // v0.9.5 behaviour: no Collected flag, no download queue, no edge hashes, 160/80/16 ticks.
+        GarbageCollectImagesUpstream();
+        return;
+    }
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
     }
@@ -2838,6 +2902,70 @@ void TextureCache::GarbageCollectImages() {
     for (const auto& image_id : download_queue) {
         VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
         FreeImage(image_id);
+    }
+}
+
+void TextureCache::GarbageCollectImagesUpstream() {
+    if (instance.CanReportMemoryUsage()) {
+        total_used_memory = instance.GetDeviceMemoryUsage();
+    }
+    if (total_used_memory < trigger_gc_memory) {
+        return;
+    }
+    bool pressured = false;
+    bool aggresive = false;
+    u64 ticks_to_destroy = 0;
+    size_t num_deletions = 0;
+
+    const auto configure = [&](bool allow_aggressive) {
+        pressured = total_used_memory >= pressure_gc_memory;
+        aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
+        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+    };
+    const auto clean_up = [&](Image& image) {
+        if (num_deletions == 0) {
+            return true;
+        }
+        const bool download = image.SafeToDownload();
+        const bool tiled = image.info.IsTiled();
+        if (tiled && download) {
+            // This is a workaround for now. We can't handle non-linear image downloads.
+            return false;
+        }
+        if (download && !pressured) {
+            return false;
+        }
+        --num_deletions;
+        const auto image_id = slot_images.GetSlotId(image);
+        if (download) {
+            DownloadImageMemoryUpstream(image_id, false);
+        }
+        VideoCore::Perf::NoteFree(VideoCore::Perf::FreeGc);
+        FreeImage(image_id);
+        if (total_used_memory < critical_gc_memory) {
+            if (aggresive) {
+                num_deletions >>= 2;
+                aggresive = false;
+                return false;
+            }
+            if (pressured && total_used_memory < pressure_gc_memory) {
+                num_deletions >>= 1;
+                pressured = false;
+            }
+        }
+        return false;
+    };
+
+    // Try to remove anything old enough and not high priority.
+    configure(false);
+    image_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+
+    if (total_used_memory >= critical_gc_memory) {
+        // If we are still over the critical limit, run an aggressive GC
+        configure(true);
+        image_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
     }
 }
 

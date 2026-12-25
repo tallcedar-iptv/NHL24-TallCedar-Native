@@ -12,22 +12,27 @@
 #include "common/types.h"
 
 // nhlport: optional reclaim of video memory that upstream never gives back.
-// NHLPORT_VRAM_GC is a bit mask of the features below, default 5; 0 restores the behaviour of
-// v0.9.5. Bit 1 (value 2) belonged to a removed feature and is ignored.
+// NHLPORT_VRAM_GC is a bit mask of the features below; the default is 1 (the memory fix:
+// superseded-image reclaim plus the backported tiled-image download-back GC / edge hashes).
+// 0 turns the memory fix off. Bit 2 (4) is the experimental sparse-arena reclaim, opt-in only:
+// it stops by itself once a bound shader reads the arenas by raw address (dma_used), and its
+// bind-batch wait chain only starts after it has actually queued an unbind.
 namespace VideoCore::VramReclaim {
 
 enum Feature : u32 {
-    /// Drop GPU-written images whose memory a newer GPU-written image took over.
+    /// The memory fix: superseded-image reclaim + backported download-back GC/edge hashes.
     Superseded = 1 << 0,
-    Arena = 1 << 2,      ///< unbind and free idle blocks of the sparse buffer arena
+    /// Experimental, opt-in: unbind and free idle blocks of the sparse buffer arena.
+    Arena = 1 << 2,
 };
 
 inline u32 Mask() {
     static const u32 mask = [] {
         const char* env = std::getenv("NHLPORT_VRAM_GC");
         constexpr u32 supported = Superseded | Arena;
+        constexpr u32 default_mask = Superseded;
         const u32 requested =
-            env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 0)) : supported;
+            env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 0)) : default_mask;
         if (requested & ~supported) {
             LOG_WARNING(Render, "NHLPORT_VRAM_GC={}: unsupported bits ignored, using {}", requested,
                         requested & supported);
