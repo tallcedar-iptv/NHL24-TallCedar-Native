@@ -17,6 +17,7 @@
 #include "core/file_format/psf.h"
 #include "memory_patcher.h"
 #include "common/types.h"
+#include "common/utah_branding.h"
 #include "core/memory.h"
 #include <thread>
 #include <atomic>
@@ -29,6 +30,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#include <cstdio>
 #endif
 
 namespace MemoryPatcher {
@@ -239,118 +245,79 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
 typedef void (PS4_SYSV_ABI *UIInsertFn)(void* map, const char* key, const char* val);
 static UIInsertFn s_orig_ui_insert = nullptr;
 
-static inline bool StrEqualsIgnoreCase(const char* a, const char* b) {
-    if (a == b) return true;
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char ca = (*a >= 'A' && *a <= 'Z') ? static_cast<char>(*a + ('a' - 'A')) : *a;
-        char cb = (*b >= 'A' && *b <= 'Z') ? static_cast<char>(*b + ('a' - 'A')) : *b;
-        if (ca != cb) return false;
-        a++;
-        b++;
-    }
-    return *a == *b;
-}
-
-static thread_local void* s_current_team_map = nullptr;
-static thread_local bool s_current_team_is_utah = false;
-
 static void PS4_SYSV_ABI Hook_UIInsert(void* map, const char* key, const char* val) {
-    if (key != nullptr && reinterpret_cast<uintptr_t>(key) >= 0x10000) {
-        if (map != s_current_team_map) {
-            s_current_team_map = map;
-            s_current_team_is_utah = false;
-        }
-
-        // If val indicates Arizona or Utah Mammoth, mark this map dictionary as Utah
-        if (val != nullptr && reinterpret_cast<uintptr_t>(val) >= 0x10000) {
-            if (StrEqualsIgnoreCase(val, "Arizona") || StrEqualsIgnoreCase(val, "Utah") ||
-                StrEqualsIgnoreCase(val, "Coyotes") || StrEqualsIgnoreCase(val, "Mammoth") ||
-                StrEqualsIgnoreCase(val, "Arizona Coyotes") || StrEqualsIgnoreCase(val, "Utah Mammoth") ||
-                StrEqualsIgnoreCase(val, "ARZ") || StrEqualsIgnoreCase(val, "ARI") ||
-                StrEqualsIgnoreCase(val, "PHX") || StrEqualsIgnoreCase(val, "UTA")) {
-                s_current_team_is_utah = true;
-            }
-        }
-
+    static thread_local UtahBranding::MapState state;
+    static const bool log_all = [] {
+        const char* v = std::getenv("NHLPORT_UI_LOG");
+        return v && *v && *v != '0';
+    }();
+    if (key != nullptr && reinterpret_cast<uintptr_t>(key) >= 0x10000 &&
+        (val == nullptr || reinterpret_cast<uintptr_t>(val) >= 0x10000)) {
         const char* orig_val = val;
-        const bool allow_empty = s_current_team_is_utah && (!val || val[0] == '\0');
-
-        if (StrEqualsIgnoreCase(key, "TeamCity") || StrEqualsIgnoreCase(key, "CityName") ||
-            StrEqualsIgnoreCase(key, "CategoryName") || StrEqualsIgnoreCase(key, "FranchiseCategory") ||
-            StrEqualsIgnoreCase(key, "City") || StrEqualsIgnoreCase(key, "TeamCityName") ||
-            StrEqualsIgnoreCase(key, "TeamNameLine1") || StrEqualsIgnoreCase(key, "UserTeamNameLine1") ||
-            StrEqualsIgnoreCase(key, "FranchiseTeamNameLine1") || StrEqualsIgnoreCase(key, "OpponentTeamNameLine1") ||
-            StrEqualsIgnoreCase(key, "NameLine1") || StrEqualsIgnoreCase(key, "Line1Name") ||
-            StrEqualsIgnoreCase(key, "Team_Line1Name") || StrEqualsIgnoreCase(key, "Line1")) {
-            if (allow_empty || (val && StrEqualsIgnoreCase(val, "Arizona"))) {
-                val = "Utah";
-                s_current_team_is_utah = true;
-            }
-        } else if (StrEqualsIgnoreCase(key, "TeamFullName") || StrEqualsIgnoreCase(key, "FullName")) {
-            if (allow_empty || (val && StrEqualsIgnoreCase(val, "Arizona Coyotes"))) {
-                val = "Utah Mammoth";
-                s_current_team_is_utah = true;
-            }
-        } else if (StrEqualsIgnoreCase(key, "TeamName") || StrEqualsIgnoreCase(key, "TeamNameLine2") ||
-                   StrEqualsIgnoreCase(key, "UserTeamNameLine2") || StrEqualsIgnoreCase(key, "FranchiseTeamNameLine2") ||
-                   StrEqualsIgnoreCase(key, "OpponentTeamNameLine2") || StrEqualsIgnoreCase(key, "NameLine2") ||
-                   StrEqualsIgnoreCase(key, "Line2Name") || StrEqualsIgnoreCase(key, "Team_Line2Name") ||
-                   StrEqualsIgnoreCase(key, "teamLine2Name") || StrEqualsIgnoreCase(key, "Line2") ||
-                   StrEqualsIgnoreCase(key, "TeamNickname") || StrEqualsIgnoreCase(key, "NickName") ||
-                   StrEqualsIgnoreCase(key, "Nickname")) {
-            if (allow_empty || (val && StrEqualsIgnoreCase(val, "Coyotes"))) {
-                val = "Mammoth";
-                s_current_team_is_utah = true;
-            }
-        } else if (StrEqualsIgnoreCase(key, "TeamAbbrName") || StrEqualsIgnoreCase(key, "AbbrName") ||
-                   StrEqualsIgnoreCase(key, "TeamAbbreviation") || StrEqualsIgnoreCase(key, "TeamAbbr") ||
-                   StrEqualsIgnoreCase(key, "Abbreviation")) {
-            if (allow_empty || (val && (StrEqualsIgnoreCase(val, "PHX") ||
-                StrEqualsIgnoreCase(val, "ARZ") || StrEqualsIgnoreCase(val, "ARI")))) {
-                val = "UTA";
-                s_current_team_is_utah = true;
-            }
-        } else if (StrEqualsIgnoreCase(key, "TileName")) {
-            if (StrEqualsIgnoreCase(val, "Arizona")) {
-                val = "Utah";
-                s_current_team_is_utah = true;
-            }
-        } else if (StrEqualsIgnoreCase(key, "ArenaName") || StrEqualsIgnoreCase(key, "StadiumName") ||
-                   StrEqualsIgnoreCase(key, "VenueName") || StrEqualsIgnoreCase(key, "Arena") ||
-                   StrEqualsIgnoreCase(key, "Stadium") || StrEqualsIgnoreCase(key, "Venue")) {
-            if (allow_empty || (val && StrEqualsIgnoreCase(val, "Arizona Arena"))) {
-                val = "Delta Center";
-            }
-        } else if (StrEqualsIgnoreCase(key, "ArenaCity") || StrEqualsIgnoreCase(key, "StadiumCity") ||
-                   StrEqualsIgnoreCase(key, "VenueCity") || StrEqualsIgnoreCase(key, "ArenaLocation") ||
-                   StrEqualsIgnoreCase(key, "StadiumLocation")) {
-            if (allow_empty || (val && (StrEqualsIgnoreCase(val, "Tempe, AZ") || StrEqualsIgnoreCase(val, "Tempe")))) {
-                val = "Delta Center, UT";
-            }
-        }
-
-        if (val != nullptr && reinterpret_cast<uintptr_t>(val) >= 0x10000) {
-            if (StrEqualsIgnoreCase(val, "Arizona Arena")) {
-                val = "Delta Center";
-            } else if (StrEqualsIgnoreCase(val, "Tempe, AZ")) {
-                val = "Delta Center, UT";
-            } else if (StrEqualsIgnoreCase(val, "ARIZONA ARENA TEMPE, AZ") ||
-                       StrEqualsIgnoreCase(val, "ARIZONA ARENA  TEMPE, AZ") ||
-                       StrEqualsIgnoreCase(val, "Arizona Arena, Tempe, AZ")) {
-                val = "DELTA CENTER, UT";
-            }
-        }
+        val = UtahBranding::Rewrite(state, map, key, val);
         if (val != orig_val) {
-            LOG_INFO(Loader, "UIInsert override: key='{}', val='{}' -> '{}'",
-                     key, orig_val ? orig_val : "<null>", val);
+            LOG_INFO(Loader, "UIInsert override: key='{}', val='{}' -> '{}'", key,
+                     orig_val ? orig_val : "<null>", val);
+        } else if (log_all && state.is_utah) {
+            LOG_INFO(Loader, "UIInsert (Utah map {:#x}): key='{}', val='{}'",
+                     reinterpret_cast<uintptr_t>(map), key, val ? val : "<null>");
         }
     }
     s_orig_ui_insert(map, key, val);
 }
 
+#ifndef _WIN32
+// Protection flags of the mapping that holds `addr`, read from /proc/self/maps.
+static bool PageProtection(uintptr_t addr, int& prot) {
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        uintptr_t lo = 0;
+        uintptr_t hi = 0;
+        char perms[5] = {};
+        if (std::sscanf(line.c_str(), "%lx-%lx %4s", &lo, &hi, perms) != 3) {
+            continue;
+        }
+        if (addr >= lo && addr < hi) {
+            prot = (perms[0] == 'r' ? PROT_READ : 0) | (perms[1] == 'w' ? PROT_WRITE : 0) |
+                   (perms[2] == 'x' ? PROT_EXEC : 0);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Writes `size` bytes of code at `target`, making each host page writable only for the copy and
+// putting back the protection it had.
+static bool WriteCode(uintptr_t target, const void* src, size_t size) {
+    const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t first = target & ~(page - 1);
+    const uintptr_t last = (target + size - 1) & ~(page - 1);
+    std::vector<int> old;
+    for (uintptr_t p = first; p <= last; p += page) {
+        int prot = 0;
+        if (!PageProtection(p, prot)) {
+            return false;
+        }
+        old.push_back(prot);
+    }
+    for (uintptr_t p = first; p <= last; p += page) {
+        if (mprotect(reinterpret_cast<void*>(p), page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            return false;
+        }
+    }
+    std::memcpy(reinterpret_cast<void*>(target), src, size);
+    size_t i = 0;
+    for (uintptr_t p = first; p <= last; p += page, ++i) {
+        mprotect(reinterpret_cast<void*>(p), page, old[i]);
+    }
+    __builtin___clear_cache(reinterpret_cast<char*>(target),
+                            reinterpret_cast<char*>(target + size));
+    return true;
+}
+#endif
+
 static void InstallUtahBrandingHook() {
-#ifdef _WIN32
     if (g_game_serial != "CUSA37933" && !g_game_serial.empty()) {
         return;
     }
@@ -394,9 +361,14 @@ static void InstallUtahBrandingHook() {
     }
 
     // Allocate executable trampoline buffer
+#ifdef _WIN32
     uint8_t* trampoline = static_cast<uint8_t*>(
         VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
     );
+#else
+    void* mapped = mmap(nullptr, 64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t* trampoline = mapped == MAP_FAILED ? nullptr : static_cast<uint8_t*>(mapped);
+#endif
     if (!trampoline) {
         LOG_ERROR(Loader, "Utah branding hook: failed to allocate trampoline memory");
         return;
@@ -415,16 +387,18 @@ static void InstallUtahBrandingHook() {
     uint64_t ret_addr = static_cast<uint64_t>(target + 17);
     std::memcpy(&trampoline[23], &ret_addr, sizeof(ret_addr));
 
+#ifdef _WIN32
     FlushInstructionCache(GetCurrentProcess(), trampoline, 31);
+#else
+    if (mprotect(trampoline, 64, PROT_READ | PROT_EXEC) != 0) {
+        LOG_ERROR(Loader, "Utah branding hook: could not make the trampoline executable");
+        munmap(trampoline, 64);
+        return;
+    }
+#endif
     s_orig_ui_insert = reinterpret_cast<UIInsertFn>(trampoline);
 
     // Overwrite target with 14-byte 64-bit jump to Hook_UIInsert + 3 NOPs
-    DWORD old_protect;
-    if (!VirtualProtect(reinterpret_cast<void*>(target), 17, PAGE_EXECUTE_READWRITE, &old_protect)) {
-        LOG_ERROR(Loader, "Utah branding hook: VirtualProtect failed at target");
-        return;
-    }
-
     uint8_t jump_code[17];
     jump_code[0] = 0xFF;
     jump_code[1] = 0x25;
@@ -438,13 +412,27 @@ static void InstallUtahBrandingHook() {
     jump_code[15] = 0x90;
     jump_code[16] = 0x90;
 
+#ifdef _WIN32
+    DWORD old_protect;
+    if (!VirtualProtect(reinterpret_cast<void*>(target), 17, PAGE_EXECUTE_READWRITE,
+                        &old_protect)) {
+        LOG_ERROR(Loader, "Utah branding hook: VirtualProtect failed at target");
+        return;
+    }
     std::memcpy(reinterpret_cast<void*>(target), jump_code, sizeof(jump_code));
     VirtualProtect(reinterpret_cast<void*>(target), 17, old_protect, &old_protect);
     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(target), 17);
+#else
+    if (!WriteCode(target, jump_code, sizeof(jump_code))) {
+        LOG_ERROR(Loader, "Utah branding hook: could not write the jump at target");
+        s_orig_ui_insert = nullptr;
+        munmap(trampoline, 64);
+        return;
+    }
+#endif
 
     LOG_INFO(Loader, "Utah branding hook successfully installed for APP_VER {} at target {:#x} (offset {:#x}) -> trampoline {:#x}",
              target_label, target, target_offset, reinterpret_cast<uintptr_t>(trampoline));
-#endif
 }
 
 
@@ -457,9 +445,13 @@ static bool SafeReadMemory(VAddr src, void* dst, size_t size, size_t& got) {
     got = static_cast<size_t>(copied);
     return ok != FALSE;
 #else
-    std::memcpy(dst, reinterpret_cast<const void*>(src), size);
-    got = size;
-    return true;
+    // process_vm_readv on our own pid fails with EFAULT on an unmapped page instead of raising
+    // SIGSEGV.
+    iovec local{dst, size};
+    iovec remote{reinterpret_cast<void*>(src), size};
+    const ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    got = n > 0 ? static_cast<size_t>(n) : 0;
+    return n >= 0 && static_cast<size_t>(n) == size;
 #endif
 }
 
@@ -514,10 +506,14 @@ static bool ScanAndPatchUtahUniforms() {
                 }
             }
 #else
-            std::memcpy(target + 8, patch403, 2);
-            std::memcpy(target + stride_457 + 8, patch457, 2);
-            std::memcpy(target + stride_635 + 8, patch635, 2);
-            patched = true;
+            const auto t = reinterpret_cast<uintptr_t>(target);
+            if (WriteCode(t + 8, patch403, 2) && WriteCode(t + stride_457 + 8, patch457, 2) &&
+                WriteCode(t + stride_635 + 8, patch635, 2)) {
+                LOG_INFO(Loader,
+                         "Utah uniform patch: successfully forced in-memory yUAn JOlt=120 at {:#x}",
+                         t);
+                patched = true;
+            }
 #endif
         }
     };
