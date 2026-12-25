@@ -3,6 +3,7 @@
 
 #include "input_handler.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <list>
@@ -690,6 +691,7 @@ void ToggleKeyInList(InputID input) {
 void ControllerOutput::ResetUpdate() {
     state_changed = false;
     new_button_state = false;
+    digital_now = false;
     *new_param = 0; // bruh
 }
 void ControllerOutput::AddUpdate(InputEvent event) {
@@ -714,6 +716,7 @@ void ControllerOutput::AddUpdate(InputEvent event) {
         }
 
     } else if (axis != SDL_GAMEPAD_AXIS_INVALID) {
+        digital_now |= event.active && event.input.type != InputType::Axis;
         *new_param = (event.active ? event.axis_value : 0) + *new_param;
     }
 }
@@ -733,6 +736,16 @@ void ControllerOutput::FinalizeUpdate(u8 gamepad_index) {
     }
     old_button_state = new_button_state;
     old_param = *new_param;
+    // nhlport: the 33 ms ramp is for keys and buttons that move a stick or trigger (press and
+    // release). A real stick or trigger already reports its own positions; ramping those made the
+    // game see them one report late, and a fast flick reach its end up to about 30 ms late.
+    // NHLPORT_STICK_SMOOTHING=1 ramps analog input too, as before.
+    static const bool smooth_analog = [] {
+        const char* value = std::getenv("NHLPORT_STICK_SMOOTHING");
+        return value != nullptr && value[0] == '1';
+    }();
+    const bool smooth = smooth_analog || digital_now || digital_before;
+    digital_before = digital_now;
     GameController* controller;
     if (gamepad_index < 5)
         controller = controllers[gamepad_index];
@@ -860,18 +873,18 @@ void ControllerOutput::FinalizeUpdate(u8 gamepad_index) {
             break;
         case Axis::TriggerLeft:
             ApplyDeadzone(new_param, lefttrigger_deadzone[gamepad_index]);
-            controller->Axis(c_axis, GetAxis(0x0, 0x7f, *new_param));
+            controller->Axis(c_axis, GetAxis(0x0, 0x7f, *new_param), smooth);
             controller->Button(OrbisPadButtonDataOffset::L2, *new_param > 0x20);
             return;
         case Axis::TriggerRight:
             ApplyDeadzone(new_param, righttrigger_deadzone[gamepad_index]);
-            controller->Axis(c_axis, GetAxis(0x0, 0x7f, *new_param));
+            controller->Axis(c_axis, GetAxis(0x0, 0x7f, *new_param), smooth);
             controller->Button(OrbisPadButtonDataOffset::R2, *new_param > 0x20);
             return;
         default:
             break;
         }
-        controller->Axis(c_axis, GetAxis(-0x80, 0x7f, *new_param * multiplier));
+        controller->Axis(c_axis, GetAxis(-0x80, 0x7f, *new_param * multiplier), smooth);
     }
 }
 
