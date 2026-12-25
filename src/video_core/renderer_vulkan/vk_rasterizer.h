@@ -84,8 +84,8 @@ public:
     u64 Flush();
     void Finish();
     void OnSubmit();
-    /// nhlport: runs the memory maintenance of OnSubmit when the game has not submitted "done" for
-    /// a while and video memory is short. Returns true when it ran.
+    /// nhlport: runs the memory maintenance of OnSubmit, without its GPU waits, when the game has
+    /// not submitted "done" for a while and video memory is nearly full. Returns true when it ran.
     bool MaintainBetweenSubmitDones();
     void OnFence();
     PipelineCache& GetPipelineCache() {

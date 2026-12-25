@@ -313,13 +313,14 @@ public:
         return false;
     }
 
-    /// Runs the garbage collector.
-    void RunGarbageCollector();
+    /// Runs the garbage collector. allow_downloads = false leaves images whose only copy is in
+    /// video memory alone: writing them back waits for the GPU.
+    void RunGarbageCollector(bool allow_downloads = true);
 
-    /// nhlport: true when video memory use is high enough for the collector's pressure pass.
-    [[nodiscard]] bool IsMemoryPressured() const {
+    /// nhlport: true when video memory use is high enough for the collector's aggressive pass.
+    [[nodiscard]] bool IsMemoryCritical() const {
         return instance.CanReportMemoryUsage() &&
-               instance.GetDeviceMemoryUsage() >= pressure_gc_memory;
+               instance.GetDeviceMemoryUsage() >= critical_gc_memory;
     }
 
     template <typename Func>
@@ -440,7 +441,7 @@ private:
         DeleteImage(image_id);
     }
 
-    void GarbageCollectImages();
+    void GarbageCollectImages(bool allow_downloads);
     /// v0.9.5 GarbageCollectImages body, used when NHLPORT_VRAM_GC bit 0 is clear.
     void GarbageCollectImagesUpstream();
     void GarbageCollectSamplers();

@@ -474,9 +474,12 @@ void Rasterizer::Finish() {
 // nhlport: texture collection and staging trim count in OnSubmit calls, sized for a game that calls
 // sceGnmSubmitDone every frame. NHL 24 calls it about once every 240 flips, so "idle for 60 ticks"
 // became four minutes and at most 20 images were freed every four seconds. While video memory is
-// above the collector's pressure mark, one extra pass runs every NHLPORT_GC_FRAMES flips without a
-// SubmitDone (default 30; 0 turns the extra passes off, as does NHLPORT_VRAM_GC=0). Below that mark
-// nothing changes.
+// above the collector's critical mark (about 80% of the budget), one extra pass runs every
+// NHLPORT_GC_FRAMES flips without a SubmitDone (default 30; 0 turns the extra passes off, as does
+// NHLPORT_VRAM_GC=0). Below that mark nothing changes: the lower pressure mark is about 40% of the
+// budget, where memory is still free and earlier eviction would only cause uploads. The extra pass
+// never writes images back to guest memory, as that waits for the GPU in the middle of play;
+// those images are left to the SubmitDone pass.
 static u64 MaintenanceFrames() {
     static const u64 frames = [] {
         const char* env = std::getenv("NHLPORT_GC_FRAMES");
@@ -492,11 +495,10 @@ bool Rasterizer::MaintainBetweenSubmitDones() {
         return false;
     }
     last_maintenance_frame = frame;
-    if (!texture_cache.IsMemoryPressured()) {
+    if (!texture_cache.IsMemoryCritical()) {
         return false;
     }
-    texture_cache.ProcessDownloadImages();
-    texture_cache.RunGarbageCollector();
+    texture_cache.RunGarbageCollector(false);
     runtime.TickFrame();
     return true;
 }

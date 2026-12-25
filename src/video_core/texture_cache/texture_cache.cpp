@@ -3017,7 +3017,7 @@ static bool CanReclaimImage(const Image& image) {
     return true;
 }
 
-void TextureCache::GarbageCollectImages() {
+void TextureCache::GarbageCollectImages(bool allow_downloads) {
     if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
         // v0.9.5 behaviour: no Collected flag, no download queue, no edge hashes, 160/80/16 ticks.
         GarbageCollectImagesUpstream();
@@ -3051,6 +3051,9 @@ void TextureCache::GarbageCollectImages() {
             return true;
         }
         if (True(image.flags & ImageFlagBits::Collected)) {
+            return false;
+        }
+        if (!allow_downloads && image.SafeToDownload()) {
             return false;
         }
         MarkDirtyIfEdgesModified(image);
@@ -3276,9 +3279,9 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
-void TextureCache::RunGarbageCollector() {
+void TextureCache::RunGarbageCollector(bool allow_downloads) {
     CollectStaleAliases();
-    GarbageCollectImages();
+    GarbageCollectImages(allow_downloads);
     ReclaimGpuImages();
     GarbageCollectSamplers();
     ++gc_tick;
