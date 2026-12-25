@@ -66,6 +66,22 @@ inline std::atomic<u64> cs_meta_clear{0};  ///< dispatches replaced by a metadat
 inline std::atomic<u64> cs_image_copy{0};  ///< dispatches replaced by an image copy
 inline std::atomic<u64> cs_image_clear{0}; ///< dispatches replaced by an image clear
 inline std::atomic<u64> cs_hle{0};         ///< dispatches executed by a HLE shader implementation
+inline std::atomic<u64> vblank_late{0};    ///< vblank ticks that started > 2 ms after their slot
+inline std::atomic<u64> vblank_late_max_ns{0};  ///< worst vblank lateness since the last summary
+inline std::atomic<u64> vblank_dropped{0};      ///< missed vblank slots counted, not fired late
+inline std::atomic<u64> presents{0};            ///< game frames presented by the vblank thread
+inline std::atomic<u64> present_ns{0};          ///< time the vblank thread spent presenting them
+inline std::atomic<u64> present_max_ns{0};      ///< slowest present since the last summary
+inline std::atomic<u64> frame_wait_ns{0};       ///< time PrepareFrame waited for a free frame
+inline std::atomic<u64> guest_sleeps{0};        ///< guest nanosleep/usleep calls
+inline std::atomic<u64> guest_sleep_req_ns{0};  ///< time the guest asked to sleep
+inline std::atomic<u64> guest_sleep_over_ns{0}; ///< time slept beyond what was asked
+
+inline void StoreMax(std::atomic<u64>& max, u64 value) {
+    u64 cur = max.load(std::memory_order_relaxed);
+    while (value > cur && !max.compare_exchange_weak(cur, value, std::memory_order_relaxed)) {
+    }
+}
 } // namespace C
 
 /// Whether the diagnostic log is active (cheap check for callers that build strings).

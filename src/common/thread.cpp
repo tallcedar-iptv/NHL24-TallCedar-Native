@@ -3,10 +3,15 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdlib>
 #include <ctime>
 #include <string>
 #include <thread>
 #include <fmt/format.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 #include "core/libraries/fiber/fiber.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -77,7 +82,15 @@ void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
 #else
 
 void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
-    // Not implemented
+#ifdef _WIN32
+    // nhlport: every guest thread runs at normal priority too, so when all cores are busy the
+    // vblank thread waits for one to free up after its timer fires.
+    // NHLPORT_PRESENT_PRIORITY=0 keeps normal priority.
+    const char* value = std::getenv("NHLPORT_PRESENT_PRIORITY");
+    if (value == nullptr || value[0] != '0') {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+#endif
 }
 
 #endif
@@ -110,17 +123,73 @@ void SetCurrentThreadPriority(ThreadPriority new_priority) {
     SetThreadPriority(handle, windows_priority);
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+namespace {
+
+// nhlport: one high resolution waitable timer per thread. The timer that used to be created for
+// every call has no CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, so each guest usleep/nanosleep was
+// rounded up to the next system timer tick (1 ms at best, 15.6 ms when nothing raised it).
+struct SleepTimer {
+    HANDLE handle;
+
+    SleepTimer() {
+        handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+        if (handle == nullptr) {
+            handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }
+    }
+
+    ~SleepTimer() {
+        if (handle != nullptr) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+// NHLPORT_PRECISE_SLEEP=0 restores the timer created per call (for A/B comparisons).
+bool LegacySleep() {
+    static const bool legacy = [] {
+        const char* value = std::getenv("NHLPORT_PRECISE_SLEEP");
+        return value != nullptr && value[0] == '0';
+    }();
+    return legacy;
+}
+
+} // namespace
+
 bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    const bool interruptible) {
     const auto begin_sleep = std::chrono::high_resolution_clock::now();
 
-    LARGE_INTEGER interval{
-        .QuadPart = -1 * (duration.count() / 100u),
-    };
-    HANDLE timer = ::CreateWaitableTimer(NULL, TRUE, NULL);
-    SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
-    const auto ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
-    ::CloseHandle(timer);
+    DWORD ret;
+    if (LegacySleep()) {
+        LARGE_INTEGER interval{
+            .QuadPart = -1 * (duration.count() / 100u),
+        };
+        HANDLE timer = ::CreateWaitableTimer(NULL, TRUE, NULL);
+        SetWaitableTimer(timer, &interval, 0, NULL, NULL, 0);
+        ret = WaitForSingleObjectEx(timer, INFINITE, interruptible);
+        ::CloseHandle(timer);
+    } else if (duration.count() <= 0) {
+        ret = SleepEx(0, interruptible) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : WAIT_OBJECT_0;
+    } else {
+        thread_local SleepTimer timer;
+        LARGE_INTEGER due_time{
+            .QuadPart = -std::max<LONGLONG>(1, duration.count() / 100),
+        };
+        if (timer.handle != nullptr &&
+            SetWaitableTimerEx(timer.handle, &due_time, 0, nullptr, nullptr, nullptr, 0)) {
+            ret = WaitForSingleObjectEx(timer.handle, INFINITE, interruptible);
+        } else {
+            const auto ms = static_cast<DWORD>((duration.count() + 999'999) / 1'000'000);
+            ret = SleepEx(ms, interruptible) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION
+                                                                   : WAIT_OBJECT_0;
+        }
+    }
 
     if (remaining) {
         const auto end_sleep = std::chrono::high_resolution_clock::now();
@@ -128,6 +197,54 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
         *remaining = duration > sleep_time ? duration - sleep_time : std::chrono::nanoseconds(0);
     }
     return ret == WAIT_OBJECT_0;
+}
+
+void ConfigureProcessTimers() {
+    // Windows 11 stops honouring a raised timer resolution for processes it decides to throttle
+    // (window occluded, efficiency mode on battery); opt out of that and of execution speed
+    // throttling, then ask for 1 ms ourselves instead of relying on SDL having done it.
+    struct PowerThrottlingState {
+        ULONG Version;
+        ULONG ControlMask;
+        ULONG StateMask;
+    };
+    constexpr ULONG execution_speed = 0x1;
+    constexpr ULONG ignore_timer_resolution = 0x4;
+    constexpr int process_power_throttling = 4;
+    using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+    using NtQueryTimerResolutionFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
+    using NtSetTimerResolutionFn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
+
+    bool throttling_off = false;
+    if (const auto set_info = reinterpret_cast<SetProcessInformationFn>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"))) {
+        PowerThrottlingState state{
+            .Version = 1,
+            .ControlMask = execution_speed | ignore_timer_resolution,
+            .StateMask = 0,
+        };
+        throttling_off =
+            set_info(GetCurrentProcess(), process_power_throttling, &state, sizeof(state)) != FALSE;
+    }
+
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query =
+        reinterpret_cast<NtQueryTimerResolutionFn>(GetProcAddress(ntdll, "NtQueryTimerResolution"));
+    const auto set =
+        reinterpret_cast<NtSetTimerResolutionFn>(GetProcAddress(ntdll, "NtSetTimerResolution"));
+    ULONG coarsest = 0, finest = 0, current = 0;
+    if (query == nullptr || set == nullptr || query(&coarsest, &finest, &current) < 0) {
+        LOG_WARNING(Core, "Timer resolution unknown, power throttling opt-out {}",
+                    throttling_off ? "set" : "failed");
+        return;
+    }
+    const ULONG before = current;
+    set(std::max<ULONG>(finest, 10'000), TRUE, &current);
+    LOG_INFO(Core,
+             "Timer resolution {:.2f} ms (was {:.2f} ms, finest {:.2f} ms), sleeps {}, power "
+             "throttling opt-out {}",
+             current / 1e4, before / 1e4, finest / 1e4,
+             LegacySleep() ? "legacy" : "high resolution", throttling_off ? "set" : "failed");
 }
 
 #else
@@ -169,6 +286,8 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
     }
     return ret == 0 || errno != EINTR;
 }
+
+void ConfigureProcessTimers() {}
 
 #endif
 
@@ -233,13 +352,24 @@ void SetThreadName(void* thread, const char* name) {
 
 #endif
 
-AccurateTimer::AccurateTimer(std::chrono::nanoseconds target_interval)
-    : target_interval(target_interval) {}
+AccurateTimer::AccurateTimer(std::chrono::nanoseconds target_interval,
+                             std::chrono::nanoseconds spin_tail)
+    : target_interval(target_interval), spin_tail(spin_tail) {}
 
 void AccurateTimer::Start() {
     const auto begin_sleep = std::chrono::high_resolution_clock::now();
     if (total_wait.count() > 0) {
-        AccurateSleep(total_wait, nullptr, false);
+        if (total_wait > spin_tail) {
+            AccurateSleep(total_wait - spin_tail, nullptr, false);
+        }
+        const auto deadline = begin_sleep + total_wait;
+        while (std::chrono::high_resolution_clock::now() < deadline) {
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#else
+            std::this_thread::yield();
+#endif
+        }
     }
     start_time = std::chrono::high_resolution_clock::now();
     total_wait -= std::chrono::duration_cast<std::chrono::nanoseconds>(start_time - begin_sleep);
@@ -249,6 +379,16 @@ void AccurateTimer::End() {
     auto now = std::chrono::high_resolution_clock::now();
     total_wait +=
         target_interval - std::chrono::duration_cast<std::chrono::nanoseconds>(now - start_time);
+}
+
+u64 AccurateTimer::DropBacklog() {
+    const auto late = -total_wait;
+    if (late <= target_interval / 2) {
+        return 0;
+    }
+    const auto missed = (late + target_interval / 2) / target_interval;
+    total_wait += missed * target_interval;
+    return static_cast<u64>(missed);
 }
 
 std::string GetCurrentThreadName() {

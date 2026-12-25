@@ -29,18 +29,33 @@ void SetThreadName(void* thread, const char* name);
 bool AccurateSleep(std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,
                    bool interruptible);
 
+/// Process-wide timer setup: on Windows a 1 ms timer resolution that Windows 11 keeps.
+void ConfigureProcessTimers();
+
 class AccurateTimer {
     std::chrono::nanoseconds target_interval{};
     std::chrono::nanoseconds total_wait{};
+    std::chrono::nanoseconds spin_tail{};
 
     std::chrono::high_resolution_clock::time_point start_time;
 
 public:
-    explicit AccurateTimer(std::chrono::nanoseconds target_interval);
+    /// spin_tail: the last part of each wait is spent spinning instead of sleeping.
+    explicit AccurateTimer(std::chrono::nanoseconds target_interval,
+                           std::chrono::nanoseconds spin_tail = {});
 
     void Start();
 
     void End();
+
+    /// Forgets whole intervals of lateness instead of making them up with back-to-back ticks;
+    /// returns how many intervals were dropped.
+    u64 DropBacklog();
+
+    /// Counts time spent outside Start() (e.g. waiting for other work) against the next wait.
+    void Spend(std::chrono::nanoseconds time) {
+        total_wait -= time;
+    }
 
     std::chrono::nanoseconds GetTotalWait() const {
         return total_wait;

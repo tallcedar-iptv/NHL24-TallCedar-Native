@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -573,7 +574,18 @@ void VideoOutDriver::Flip(const Request& req) {
     presenter->SetHDR(req.port->is_hdr);
 
     // Present the frame.
-    presenter->Present(req.frame);
+    if (Diag::Enabled()) {
+        const auto present_start = std::chrono::steady_clock::now();
+        presenter->Present(req.frame);
+        const u64 ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - present_start)
+                           .count();
+        Diag::C::presents.fetch_add(1, std::memory_order_relaxed);
+        Diag::C::present_ns.fetch_add(ns, std::memory_order_relaxed);
+        Diag::C::StoreMax(Diag::C::present_max_ns, ns);
+    } else {
+        presenter->Present(req.frame);
+    }
 
     // Update flip status.
     auto* port = req.port;
@@ -667,14 +679,17 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 
     LOG_DEBUG(Lib_VideoOut, "flip submitted: index={} arg={} eop={} pending={}", index, flip_arg,
               is_eop, port->flip_status.flip_pending_num);
-    std::scoped_lock lock{mutex};
-    requests.push({
-        .frame = frame,
-        .port = port,
-        .flip_arg = flip_arg,
-        .index = index,
-        .eop = is_eop,
-    });
+    {
+        std::scoped_lock lock{mutex};
+        requests.push({
+            .frame = frame,
+            .port = port,
+            .flip_arg = flip_arg,
+            .index = index,
+            .eop = is_eop,
+        });
+    }
+    request_cv.notify_one();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -684,7 +699,29 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("shadPS4:PresentThread");
     Common::SetCurrentThreadRealtime(vblank_period);
 
-    Common::AccurateTimer timer{vblank_period};
+    // nhlport: spin the last 300 us of each wait on Windows, where even a high resolution timer
+    // wakes up a few hundred microseconds late. NHLPORT_VBLANK_SPIN_US overrides (0 = off).
+    const auto spin_tail = [] {
+        if (const char* value = std::getenv("NHLPORT_VBLANK_SPIN_US"); value != nullptr && *value) {
+            return std::chrono::microseconds(std::clamp(std::atoi(value), 0, 2000));
+        }
+#ifdef _WIN32
+        return std::chrono::microseconds(300);
+#else
+        return std::chrono::microseconds(0);
+#endif
+    }();
+    Common::AccurateTimer timer{vblank_period, spin_tail};
+
+    // nhlport: after a slow tick (long present, shader compile) the timer used to make up every
+    // missed interval with back-to-back ticks, handing the game a burst of vblank events and
+    // flips with no time between them. Missed slots are now counted, like hardware vblanks that
+    // pass while the game is busy, and the next event lands on the next slot.
+    // NHLPORT_VBLANK_CATCHUP=1 restores the bursts.
+    static const bool catch_up = [] {
+        const char* value = std::getenv("NHLPORT_VBLANK_CATCHUP");
+        return value != nullptr && value[0] == '1';
+    }();
 
     const auto receive_request = [this] -> Request {
         std::scoped_lock lk{mutex};
@@ -696,9 +733,75 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    // nhlport: GPU.flip_when_ready (NHLPORT_FLIP_WHEN_READY=0/1 overrides) shows a finished frame
+    // right away instead of at the next vblank tick, still at most one per FPS-cap interval.
+    // A frame that misses a tick by a little no longer waits a whole interval, and the game gets
+    // its display buffer back that much sooner. Vblank events stay on the tick grid.
+    const bool flip_when_ready = [] {
+        if (const char* value = std::getenv("NHLPORT_FLIP_WHEN_READY");
+            value != nullptr && *value) {
+            return value[0] == '1';
+        }
+        return EmulatorSettings.IsFlipWhenReady();
+    }();
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last_flip{};
+    const auto min_flip_interval = [&] {
+        const u64 vblanks_per_flip =
+            EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
+        return vblank_period * vblanks_per_flip;
+    };
+    const auto flip_now = [&](const Request& request) {
+        last_flip = Clock::now();
+        Flip(request);
+        FRAME_END;
+    };
+
     u32 trigger_poll = 0;
     while (!token.stop_requested()) {
+        if (flip_when_ready && !DebugState.IsGuestThreadsPaused()) {
+            // Until shortly before the next tick, flip requests as they arrive. The last 2 ms are
+            // left to timer.Start() so the tick itself stays precise.
+            const auto begin = Clock::now();
+            const auto stop_at = begin + timer.GetTotalWait() - std::chrono::milliseconds(2);
+            const auto min_interval = min_flip_interval();
+            std::unique_lock lock{mutex};
+            while (!token.stop_requested()) {
+                const auto now = Clock::now();
+                if (!requests.empty()) {
+                    const auto flip_at = last_flip + min_interval;
+                    if (now >= flip_at) {
+                        const auto request = requests.front();
+                        requests.pop();
+                        lock.unlock();
+                        flip_now(request);
+                        lock.lock();
+                        continue;
+                    }
+                    if (flip_at < stop_at) {
+                        lock.unlock();
+                        Common::AccurateSleep(flip_at - now, nullptr, false);
+                        lock.lock();
+                        continue;
+                    }
+                }
+                if (now >= stop_at) {
+                    break;
+                }
+                request_cv.wait_until(lock, stop_at);
+            }
+            lock.unlock();
+            timer.Spend(Clock::now() - begin);
+        }
         timer.Start();
+
+        if (Diag::Enabled()) {
+            const auto late = -timer.GetTotalWait().count();
+            if (late > 2'000'000) {
+                Diag::C::vblank_late.fetch_add(1, std::memory_order_relaxed);
+                Diag::C::StoreMax(Diag::C::vblank_late_max_ns, static_cast<u64>(late));
+            }
+        }
 
         // nhlport: file-based RenderDoc capture trigger, checked twice a second.
         if (++trigger_poll % 30 == 0 && Diag::Enabled()) {
@@ -715,7 +818,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         auto& vblank_status = main_port.vblank_status;
         const u64 vblanks_per_flip =
             EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
-        if (vblank_status.count % vblanks_per_flip == 0) {
+        // With flip_when_ready a frame may have been shown just before this tick; keep the cap.
+        const bool flip_allowed = !flip_when_ready || Clock::now() + std::chrono::milliseconds(1) >=
+                                                          last_flip + min_flip_interval();
+        if (vblank_status.count % vblanks_per_flip == 0 && flip_allowed) {
             const auto request = receive_request();
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -727,8 +833,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     }
                 }
             } else {
-                Flip(request);
-                FRAME_END;
+                flip_now(request);
             }
         }
 
@@ -757,6 +862,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
 
         timer.End();
+        if (!catch_up) {
+            if (const u64 missed = timer.DropBacklog(); missed != 0) {
+                std::scoped_lock lock{main_port.vo_mutex};
+                main_port.vblank_status.count += missed;
+                Diag::C::vblank_dropped.fetch_add(missed, std::memory_order_relaxed);
+            }
+        }
     }
 }
 
