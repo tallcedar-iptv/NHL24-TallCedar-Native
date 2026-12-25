@@ -3281,6 +3281,11 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
+bool TextureCache::IsMemoryCritical() const {
+    return instance.CanReportMemoryUsage() &&
+           instance.GetDeviceMemoryUsage() >= critical_gc_memory;
+}
+
 void TextureCache::RunGarbageCollector(bool allow_downloads) {
     CollectStaleAliases();
     GarbageCollectImages(allow_downloads);

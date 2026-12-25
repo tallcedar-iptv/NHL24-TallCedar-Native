@@ -318,10 +318,7 @@ public:
     void RunGarbageCollector(bool allow_downloads = true);
 
     /// nhlport: true when video memory use is high enough for the collector's aggressive pass.
-    [[nodiscard]] bool IsMemoryCritical() const {
-        return instance.CanReportMemoryUsage() &&
-               instance.GetDeviceMemoryUsage() >= critical_gc_memory;
-    }
+    [[nodiscard]] bool IsMemoryCritical() const;
 
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
