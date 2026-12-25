@@ -1635,7 +1635,7 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         state.num_layers = 1;
     }
 
-    Diag::NoteRenderPass(state.width, state.height, static_cast<bool>(db_desc.image_id));
+    Diag::NoteRenderTarget(state.width, state.height, static_cast<bool>(db_desc.image_id));
     return state;
 }
 

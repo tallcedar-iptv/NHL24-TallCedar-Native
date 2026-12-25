@@ -121,7 +121,7 @@ struct Counters {
         snapshots, render_passes, file_opens, file_reads, file_bytes, audio_out, audio_wait_ns,
         threads_created, flip_full, swap_recreates, cs_meta_clear, cs_image_copy, cs_image_clear,
         cs_hle, vblank_late, vblank_dropped, presents, present_ns, frame_wait_ns, guest_sleeps,
-        guest_sleep_req_ns, guest_sleep_over_ns;
+        guest_sleep_req_ns, guest_sleep_over_ns, render_passes_resumed;
 };
 
 /// A compute dispatch kind replaced by an emulator fast path (one entry per kind + shader).
@@ -196,6 +196,7 @@ Counters Snapshot() {
         .guest_sleeps = ld(C::guest_sleeps),
         .guest_sleep_req_ns = ld(C::guest_sleep_req_ns),
         .guest_sleep_over_ns = ld(C::guest_sleep_over_ns),
+        .render_passes_resumed = ld(C::render_passes_resumed),
     };
 }
 
@@ -941,7 +942,8 @@ void WriteSummary(State& s, double interval) {
                                ? double(d(&Counters::lat_ns)) / double(d(&Counters::lat_count)) / 1e6
                                : 0.0;
     std::string line = fmt::format(
-        "summary {:.0f} s: {} | gpu frames {} ({:.0f} draws + {:.0f} dispatches, {:.1f} render passes, "
+        "summary {:.0f} s: {} | gpu frames {} ({:.0f} draws + {:.0f} dispatches, {:.1f} render passes "
+        "({:.1f} resumed), "
         "{:.1f} gfx + {:.1f} asc submits per frame) | gpu busy {:.0f}% latency {:.1f} ms | "
         "compiles {} pipelines ({:.0f} ms) {} shaders ({:.0f} ms) | gpu waits {} stall {:.0f} ms | "
         "readbacks {} ({} KB, wait {:.0f} ms; cpu-write {} cpu-read {}) | texcache +{} -{} live {} "
@@ -954,6 +956,7 @@ void WriteSummary(State& s, double interval) {
         "({:.0f} ms asked, +{:.0f} ms over) | scene {}",
         interval, frames_part, d(&Counters::gpu_frame), double(d(&Counters::draws)) / frames,
         double(d(&Counters::dispatches)) / frames, double(d(&Counters::render_passes)) / frames,
+        double(d(&Counters::render_passes_resumed)) / frames,
         double(d(&Counters::gfx_submits)) / frames, double(d(&Counters::asc_submits)) / frames,
         interval > 0 ? 100.0 * double(d(&Counters::busy_ns)) / (interval * 1e9) : 0.0, lat_avg,
         d(&Counters::pipes), double(d(&Counters::pipe_ns)) / 1e6, d(&Counters::shaders),
@@ -1504,13 +1507,22 @@ void OnGpuFrameBoundary() {
     s.largest_any = 0;
 }
 
-void NoteRenderPass(u32 width, u32 height, bool has_depth) {
+void NoteRenderPass(bool resumed) {
     State& s = S();
     C::render_passes.fetch_add(1, std::memory_order_relaxed);
+    if (resumed) {
+        C::render_passes_resumed.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (s.enabled.load(std::memory_order_relaxed)) {
+        ++s.rp_in_frame;
+    }
+}
+
+void NoteRenderTarget(u32 width, u32 height, bool has_depth) {
+    State& s = S();
     if (!s.enabled.load(std::memory_order_relaxed)) {
         return;
     }
-    ++s.rp_in_frame;
     const u64 packed = (u64(width) << 32) | height;
     const u64 area = u64(width) * height;
     if (has_depth && area > (u64(s.largest_depth >> 32) * u32(s.largest_depth))) {

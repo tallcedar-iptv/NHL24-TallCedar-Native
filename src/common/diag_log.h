@@ -32,7 +32,8 @@ namespace Diag {
 namespace C {
 inline std::atomic<u64> guest_gfx_submits{0};   ///< Liverpool::SubmitGfx (game command buffers)
 inline std::atomic<u64> guest_asc_submits{0};   ///< Liverpool::SubmitAsc (compute queues)
-inline std::atomic<u64> render_passes{0};       ///< Rasterizer::BeginRendering calls
+inline std::atomic<u64> render_passes{0};       ///< vkCmdBeginRendering calls of the scheduler
+inline std::atomic<u64> render_passes_resumed{0}; ///< ... that reopen the previous attachments
 inline std::atomic<u64> pipeline_compiles{0};   ///< graphics + compute pipelines created
 inline std::atomic<u64> pipeline_compile_ns{0}; ///< time spent creating them (GPU thread)
 inline std::atomic<u64> shader_compiles{0};     ///< shader modules translated (recompiler + SPIR-V)
@@ -131,8 +132,13 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
 /// GPU thread: a flip packet was processed = the game finished one GPU frame.
 void OnGpuFrameBoundary();
 
-/// GPU thread: a render pass begins with this framebuffer size (depth target bound or not).
-void NoteRenderPass(u32 width, u32 height, bool has_depth);
+/// GPU thread: a draw uses this framebuffer size (depth target bound or not). Called once per
+/// draw; most draws continue the open render pass.
+void NoteRenderTarget(u32 width, u32 height, bool has_depth);
+
+/// GPU thread: the scheduler recorded vkCmdBeginRendering. resumed: same attachments as the
+/// previous pass without a clear, i.e. a barrier, dispatch, copy or submit interrupted it.
+void NoteRenderPass(bool resumed);
 
 /// GPU thread: a compute dispatch was replaced by an emulator fast path (kind = "meta-clear",
 /// "image-copy", "image-clear"); logged once per (shader, target address), counted for the

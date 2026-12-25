@@ -484,7 +484,7 @@ private:
     std::mutex priority_pending_ops_mutex;
     std::condition_variable_any priority_pending_ops_cv;
     std::jthread priority_pending_ops_thread;
-    RenderState render_state;
+    RenderState render_state{};
     bool is_rendering = false;
     tracy::VkCtxScope* profiler_scope{};
 };

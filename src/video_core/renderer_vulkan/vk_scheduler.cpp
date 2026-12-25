@@ -34,12 +34,31 @@ Scheduler::~Scheduler() {
 #endif
 }
 
+// nhlport diagnostics: true when a new pass would only reopen the attachments of the previous one.
+static bool ReopensPass(const RenderState& prev, const RenderState& next) {
+    if (prev.width != next.width || prev.height != next.height ||
+        prev.num_layers != next.num_layers ||
+        prev.num_color_attachments != next.num_color_attachments) {
+        return false;
+    }
+    for (u32 i = 0; i < next.num_color_attachments; ++i) {
+        const auto& cb = next.color_attachments[i];
+        if (cb.is_clear || cb.image_view != prev.color_attachments[i].image_view) {
+            return false;
+        }
+    }
+    const auto& db = next.depth_stencil_attachment;
+    return !db.depth_clear && !db.stencil_clear &&
+           db.image_view == prev.depth_stencil_attachment.image_view;
+}
+
 void Scheduler::BeginRendering(const RenderState& new_state) {
     if (is_rendering && render_state == new_state) {
         return;
     }
     EndRendering();
     is_rendering = true;
+    Diag::NoteRenderPass(ReopensPass(render_state, new_state));
     render_state = new_state;
 
     std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
