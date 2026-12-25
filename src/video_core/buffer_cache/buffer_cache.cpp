@@ -223,6 +223,9 @@ void BufferCache::ReclaimArena() {
     }
     VramReclaim::arena_gpu_owned_bytes.store(gpu_owned_bytes, std::memory_order_relaxed);
     if (num_frees != 0) {
+        // From this submission on, later bind batches must be ordered after it (and after each
+        // other); before this the wait chain in SubmitPendingArenaBinds was off.
+        arena_unbind_queued.store(true, std::memory_order_release);
         // Submit now: one sparse bind batch must not hold an unbind and a new bind of one range.
         Vulkan::SubmitInfo info{};
         scheduler.Flush(info);
@@ -867,10 +870,13 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     const u64 signal_tick = memory_semaphore.NextTick();
     const auto signal_sema = memory_semaphore.Handle();
 
-    // nhlport: separate bind batches may complete out of order. With the arena reclaim an unbind
-    // and a later bind can name the same range, so each batch waits for the previous one.
+    // nhlport: separate bind batches may complete out of order. Once the arena reclaim has queued
+    // an unbind, an unbind and a later bind can name the same range, so each batch waits for the
+    // previous one. Before the first queued unbind there is nothing to order and the wait chain
+    // stays off (it would serialise every bind batch and the submissions behind it).
     const u64 wait_tick = signal_tick - 1;
-    const u32 num_waits = VramReclaim::Enabled(VramReclaim::Arena) && wait_tick != 0 ? 1u : 0u;
+    const u32 num_waits =
+        arena_unbind_queued.load(std::memory_order_acquire) && wait_tick != 0 ? 1u : 0u;
 
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
         .waitSemaphoreValueCount = num_waits,

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <boost/container/small_vector.hpp>
 
@@ -199,6 +200,7 @@ private:
     u32 frame_counter{};
     u32 next_reclaim_frame{};
     bool dma_used{}; ///< shaders read the arenas by raw address: usage is unknown, never reclaim
+    std::atomic<bool> arena_unbind_queued{}; ///< reclaim queued an unbind: order bind batches after it
 
     u32 arena_memory_type_index{};
     u32 block_size{};

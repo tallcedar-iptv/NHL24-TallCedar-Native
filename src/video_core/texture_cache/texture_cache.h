@@ -387,6 +387,8 @@ private:
     /// Copies image memory back to CPU.
     void DownloadImageMemory(ImageId image_id,
                              DownloadMemoryFlags flags = DownloadMemoryFlags::None);
+    /// v0.9.5 behaviour (mip 0 only, no detiling), used when NHLPORT_VRAM_GC bit 0 is clear.
+    void DownloadImageMemoryUpstream(ImageId image_id, bool sync);
     void DumpImageToDisk(Image& image);
     void ApplyPortraitOverride(Image& image);
     void ApplyTextureOverride(Image& image);
@@ -431,6 +433,8 @@ private:
     }
 
     void GarbageCollectImages();
+    /// v0.9.5 GarbageCollectImages body, used when NHLPORT_VRAM_GC bit 0 is clear.
+    void GarbageCollectImagesUpstream();
     void GarbageCollectSamplers();
 
     /// nhlport: frees idle GPU-written tiled images whose memory a newer one took over;
