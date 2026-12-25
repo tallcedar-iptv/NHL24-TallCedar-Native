@@ -119,14 +119,14 @@ jobs:
         chmod 700 "$scratch/xdg"
         missing_status=0
         env -u DISPLAY -u WAYLAND_DISPLAY NHLPORT_USER_DIR="$scratch/empty-user" \
-          timeout 20 "$emulator" 2> "$scratch/missing.txt" || missing_status=$?
+          timeout -k 10 20 "$emulator" 2> "$scratch/missing.txt" || missing_status=$?
         test "$missing_status" -ne 0 && test "$missing_status" -ne 124
         grep -q 'game files were not found' "$scratch/missing.txt"
         head -c 4096 /dev/zero > "$scratch/game dir/eboot.bin"
         printf '%s\n' "$scratch/game dir/eboot.bin" > "$scratch/user/game_path.txt"
         NHLPORT_USER_DIR="$scratch/user" XDG_RUNTIME_DIR="$scratch/xdg" \
           VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" \
-          xvfb-run -a timeout 60 "$emulator" > "$scratch/startup.txt" 2>&1 || true
+          xvfb-run -a timeout -k 10 60 "$emulator" > "$scratch/startup.txt" 2>&1 || true
         grep -q 'Presenter constructor finished successfully' "$scratch/startup.txt" || {
           tail -40 "$scratch/startup.txt"
           exit 1
