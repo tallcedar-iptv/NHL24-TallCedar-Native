@@ -161,9 +161,24 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                     LOG_ERROR(Render, "Failed to add {} to the archive", path.string().c_str());
                 }
             } else {
+                // Write beside the blob and rename it into place, so a crash mid-write never leaves
+                // a truncated blob for the next warm-up to read.
                 using namespace Common::FS;
-                const auto file = IOFile{path, FileAccessMode::Create};
-                file.Write(v);
+                auto tmp_path = path;
+                tmp_path += ".tmp";
+                bool written{};
+                {
+                    const auto file = IOFile{tmp_path, FileAccessMode::Create};
+                    written = file.IsOpen() && file.Write(v) == v.size();
+                }
+                std::error_code ec;
+                if (written) {
+                    std::filesystem::rename(tmp_path, path, ec);
+                }
+                if (!written || ec) {
+                    LOG_ERROR(Render, "Failed to write {}", path.string());
+                    std::filesystem::remove(tmp_path, ec);
+                }
             }
         }};
         std::scoped_lock lock{m_request};
