@@ -396,20 +396,13 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         .pSettings = layer_setings.data(),
     };
 
-    const char* inst_exts[] = {
-        "VK_KHR_surface",
-        "VK_KHR_win32_surface",
-        "VK_KHR_get_physical_device_properties2",
-        "VK_EXT_debug_utils",
-    };
-
     vk::InstanceCreateInfo instance_ci{
         .pNext = layers.empty() ? nullptr : &layer_settings_ci,
         .pApplicationInfo = &application_info,
         .enabledLayerCount = static_cast<u32>(layers.size()),
         .ppEnabledLayerNames = layers.empty() ? nullptr : layers.data(),
-        .enabledExtensionCount = 4,
-        .ppEnabledExtensionNames = inst_exts,
+        .enabledExtensionCount = static_cast<u32>(extensions.size()),
+        .ppEnabledExtensionNames = extensions.data(),
     };
 
     auto [instance_result, instance] = vk::createInstanceUnique(instance_ci);
