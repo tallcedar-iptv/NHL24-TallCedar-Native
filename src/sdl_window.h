@@ -5,6 +5,9 @@
 
 #include <span>
 #include <string>
+#ifdef _WIN32
+#include <thread>
+#endif
 
 #include "common/types.h"
 #include "core/libraries/pad/pad.h"
@@ -93,6 +96,10 @@ private:
     SDL_Window* window{};
     bool is_shown{};
     bool is_open{true};
+#ifdef _WIN32
+    // Declared last: stops and joins before the controllers go away.
+    std::jthread input_poll_thread;
+#endif
 };
 
 void SetWindowIcon(SDL_Window* window, const std::vector<u8>& png);

@@ -17,6 +17,8 @@
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
+#include <chrono>
+#include <cstdlib>
 #include <cmrc/cmrc.hpp>
 #include <stb_image.h>
 
@@ -26,6 +28,7 @@
 #include "common/io_file.h"
 #include "common/logging/formatter.h"
 #include "common/scope_exit.h"
+#include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
@@ -358,6 +361,41 @@ void WindowSDL::WaitEvent() {
 }
 
 void WindowSDL::InitTimers() {
+#ifdef _WIN32
+    // nhlport: SDL's Windows timer thread waits in whole milliseconds and busy-spins for the
+    // remaining fraction of one before every tick. At the 4 ms pad poll that cost about 12% of a
+    // core for the whole session. By default the same polls run on a thread that sleeps on a
+    // high-resolution timer. NHLPORT_PAD_POLL_THREAD=0 restores the SDL timers.
+    const char* env = std::getenv("NHLPORT_PAD_POLL_THREAD");
+    if (!env || env[0] != '0') {
+        input_poll_thread = std::jthread([this](std::stop_token stop) {
+            Common::SetCurrentThreadName("nhlport:PadPoll");
+            using Clock = std::chrono::steady_clock;
+            constexpr auto pad_period = std::chrono::milliseconds(4);
+            constexpr auto mouse_period = std::chrono::milliseconds(33);
+            auto next_pad = Clock::now() + pad_period;
+            auto next_mouse = Clock::now() + mouse_period;
+            while (!stop.stop_requested()) {
+                const auto wait = next_pad - Clock::now();
+                if (wait > Clock::duration::zero()) {
+                    Common::AccurateSleep(wait, nullptr, false);
+                }
+                PollControllers(&controllers, 0, 4);
+                const auto now = Clock::now();
+                if (now >= next_mouse) {
+                    Input::MousePolling((void*)controllers[0], 0, 33);
+                    next_mouse = now + mouse_period;
+                }
+                next_pad += pad_period;
+                if (next_pad <= now) {
+                    // Late (suspend, debugger): do not replay the missed polls.
+                    next_pad = now + pad_period;
+                }
+            }
+        });
+        return;
+    }
+#endif
     SDL_AddTimer(4, &PollControllers, &controllers);
     SDL_AddTimer(33, Input::MousePolling, (void*)controllers[0]);
 }
