@@ -61,7 +61,11 @@ private:
     bool m_initialized{false};
     bool m_feature_created{false};
 
+#ifdef _WIN32
     HMODULE m_bridge_module{nullptr};
+#else
+    void* m_bridge_module{nullptr};
+#endif
     const BbDlssApi* m_api{nullptr};
 
     vk::Extent2D m_cur_input_size{};
