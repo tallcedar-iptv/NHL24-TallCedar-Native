@@ -139,6 +139,10 @@ void ThreadState::Free(Pthread* curthread, Pthread* thread) {
     }
     if (should_free) {
         delete sleepqueue;
+        // nhlport: a detached thread is collected once its tid says terminated, just before it
+        // makes its last call, native_thr->Exit(). Leave that small object to it instead of
+        // freeing it under the exiting thread (a reused Pthread already drops it the same way).
+        static_cast<void>(thread->native_thr.release());
         thread_heap.Free(thread);
         total_threads.fetch_sub(1);
     }
