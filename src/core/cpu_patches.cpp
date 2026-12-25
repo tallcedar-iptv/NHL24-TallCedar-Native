@@ -6,12 +6,15 @@
 #include <atomic>
 #include <bitset>
 #include <climits>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 #include <Zydis/Zydis.h>
@@ -1984,6 +1987,120 @@ const PatchInfo* FindMatchingPatch(const DecodedCodeInstruction& decoded) {
 
 using AddressRanges = std::vector<std::pair<uintptr_t, uintptr_t>>;
 
+/// Returns the number of threads that decode functions ahead of the patching thread. The default
+/// is one per logical CPU but one, at most 8. NHLPORT_PATCH_THREADS overrides it; 0 decodes each
+/// function on the patching thread, one after another, as before.
+static size_t PatchDecodeThreads() {
+    if (const char* value = std::getenv("NHLPORT_PATCH_THREADS"); value != nullptr && *value) {
+        return std::min<size_t>(std::strtoul(value, nullptr, 10), 64);
+    }
+    const size_t logical = std::thread::hardware_concurrency();
+    return logical > 2 ? std::min<size_t>(logical - 1, 8) : 0;
+}
+
+/// Calls apply(function_start, function_end, function) on the calling thread for every function,
+/// in address order. Worker threads decode the functions and analyze their red-zone liveness
+/// ahead of it. A function is decoded from its own bytes and jump tables only, and apply only
+/// rewrites bytes of the function it is given, so the order of decoding does not matter.
+template <typename Apply>
+static void ForEachDecodedFunction(std::span<const uintptr_t> starts, u64 segment_addr,
+                                   uintptr_t segment_end, bool red_zone_protection, Apply&& apply) {
+    const auto end_of = [&](size_t index) {
+        return index + 1 < starts.size() ? starts[index + 1] : segment_end;
+    };
+    const auto decode = [&](size_t index) {
+        DecodedFunction function;
+        if (end_of(index) > starts[index]) {
+            function = DecodeFunction(starts[index], end_of(index), segment_addr, segment_end);
+            if (red_zone_protection) {
+                AnalyzeRedZoneLiveness(function);
+            }
+        }
+        return function;
+    };
+
+    constexpr size_t ChunkSize = 16;
+    const size_t num_chunks = (starts.size() + ChunkSize - 1) / ChunkSize;
+    const size_t num_threads = std::min(PatchDecodeThreads(), num_chunks);
+    if (num_threads == 0) {
+        for (size_t index = 0; index < starts.size(); ++index) {
+            auto function = decode(index);
+            apply(starts[index], end_of(index), function);
+        }
+        return;
+    }
+
+    // Decoded chunks wait in a ring, which bounds the memory they take.
+    struct Slot {
+        std::vector<DecodedFunction> functions;
+        bool ready{};
+    };
+    std::vector<Slot> ring(num_threads * 2);
+    std::mutex mutex;
+    std::condition_variable_any slot_freed;
+    std::condition_variable slot_ready;
+    size_t next_chunk{};
+    size_t applied_chunks{};
+
+    // The singleton is not safe to create from several threads at once.
+    Common::Decoder::Instance();
+
+    std::vector<std::jthread> workers;
+    workers.reserve(num_threads);
+    for (size_t thread = 0; thread < num_threads; ++thread) {
+        workers.emplace_back([&](std::stop_token stop) {
+            while (true) {
+                size_t chunk;
+                {
+                    std::unique_lock lock{mutex};
+                    const bool has_room = slot_freed.wait(lock, stop, [&] {
+                        return next_chunk >= num_chunks || next_chunk < applied_chunks + ring.size();
+                    });
+                    if (!has_room || next_chunk >= num_chunks) {
+                        return;
+                    }
+                    chunk = next_chunk++;
+                }
+                const size_t first = chunk * ChunkSize;
+                const size_t last = std::min(first + ChunkSize, starts.size());
+                std::vector<DecodedFunction> functions;
+                functions.reserve(last - first);
+                for (size_t index = first; index < last; ++index) {
+                    functions.push_back(decode(index));
+                }
+                {
+                    std::scoped_lock lock{mutex};
+                    // The swap hands this thread the chunk that was applied from this slot, to
+                    // be freed here rather than on the patching thread.
+                    Slot& slot = ring[chunk % ring.size()];
+                    slot.functions.swap(functions);
+                    slot.ready = true;
+                }
+                slot_ready.notify_one();
+            }
+        });
+    }
+
+    for (size_t chunk = 0; chunk < num_chunks; ++chunk) {
+        Slot& slot = ring[chunk % ring.size()];
+        {
+            std::unique_lock lock{mutex};
+            slot_ready.wait(lock, [&slot] { return slot.ready; });
+            slot.ready = false;
+        }
+        // No worker takes this slot again before applied_chunks moves past this chunk.
+        for (size_t i = 0; i < slot.functions.size(); ++i) {
+            const size_t index = chunk * ChunkSize + i;
+            apply(starts[index], end_of(index), slot.functions[i]);
+        }
+        {
+            std::scoped_lock lock{mutex};
+            ++applied_chunks;
+        }
+        slot_freed.notify_all();
+    }
+}
+
 /// Applies the CPU patches to every function of the segment. If red_zone_protection is true,
 /// the red-zone accesses of those functions are protected as well. If covered_ranges is not
 /// null, it receives the sorted address ranges of the decoded instructions.
@@ -2010,19 +2127,13 @@ static RedZonePatchResult PatchSegmentStatically(u64 segment_addr, u64 segment_s
     starts.erase(unique_end, starts.end());
 
     std::unique_lock lock{module->mutex};
-    for (size_t function_index = 0; function_index < starts.size(); ++function_index) {
-        const uintptr_t function_start = starts[function_index];
-        const uintptr_t function_end =
-            function_index + 1 < starts.size() ? starts[function_index + 1] : segment_end;
+    const auto patch_function = [&](uintptr_t function_start, uintptr_t function_end,
+                                    DecodedFunction& function) {
         if (function_end <= function_start) {
-            continue;
+            return;
         }
 
         ++result.function_count;
-        auto function = DecodeFunction(function_start, function_end, segment_addr, segment_end);
-        if (red_zone_protection) {
-            AnalyzeRedZoneLiveness(function);
-        }
         result.instruction_count += function.instructions.size();
         if (covered_ranges != nullptr) {
             // Functions and their instructions are visited in address order.
@@ -2043,6 +2154,10 @@ static RedZonePatchResult PatchSegmentStatically(u64 segment_addr, u64 segment_s
         // the relocation pass below.
         for (auto& [address, decoded] : function.instructions) {
             const PatchInfo* matching_patch = FindMatchingPatch(decoded);
+            if (matching_patch == nullptr) {
+                // TryPatch would only decode the instruction again and leave it alone.
+                continue;
+            }
             const auto [patched, _] = TryPatch(reinterpret_cast<u8*>(address), module);
             result.inplace_cpu_patch_instruction_count += patched;
             if (IsInPlaceMemoryPatch(decoded.instruction.mnemonic)) {
@@ -2096,7 +2211,7 @@ static RedZonePatchResult PatchSegmentStatically(u64 segment_addr, u64 segment_s
             }
         }
         if (rewrite_sites.empty()) {
-            continue;
+            return;
         }
 
         struct RelocationSpan {
@@ -2547,7 +2662,8 @@ static RedZonePatchResult PatchSegmentStatically(u64 segment_addr, u64 segment_s
             record_rewrites(site_span);
             patched_spans.emplace_back(site_span.patch_start, site_span.continuation);
         }
-    }
+    };
+    ForEachDecodedFunction(starts, segment_addr, segment_end, red_zone_protection, patch_function);
     return result;
 }
 
