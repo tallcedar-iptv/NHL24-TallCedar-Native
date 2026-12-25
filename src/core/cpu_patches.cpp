@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -2018,11 +2019,14 @@ static void ForEachDecodedFunction(std::span<const uintptr_t> starts, u64 segmen
     constexpr size_t ChunkSize = 16;
     const size_t num_chunks = (starts.size() + ChunkSize - 1) / ChunkSize;
     const size_t num_threads = std::min(PatchDecodeThreads(), num_chunks);
-    if (num_threads == 0) {
+    const auto run_on_this_thread = [&] {
         for (size_t index = 0; index < starts.size(); ++index) {
             auto function = decode(index);
             apply(starts[index], end_of(index), function);
         }
+    };
+    if (num_threads == 0) {
+        run_on_this_thread();
         return;
     }
 
@@ -2043,38 +2047,49 @@ static void ForEachDecodedFunction(std::span<const uintptr_t> starts, u64 segmen
 
     std::vector<std::jthread> workers;
     workers.reserve(num_threads);
-    for (size_t thread = 0; thread < num_threads; ++thread) {
-        workers.emplace_back([&](std::stop_token stop) {
-            while (true) {
-                size_t chunk;
-                {
-                    std::unique_lock lock{mutex};
-                    const bool has_room = slot_freed.wait(lock, stop, [&] {
-                        return next_chunk >= num_chunks || next_chunk < applied_chunks + ring.size();
-                    });
-                    if (!has_room || next_chunk >= num_chunks) {
-                        return;
-                    }
-                    chunk = next_chunk++;
+    const auto decode_chunks = [&](std::stop_token stop) {
+        while (true) {
+            size_t chunk;
+            {
+                std::unique_lock lock{mutex};
+                const bool has_room = slot_freed.wait(lock, stop, [&] {
+                    return next_chunk >= num_chunks || next_chunk < applied_chunks + ring.size();
+                });
+                if (!has_room || next_chunk >= num_chunks) {
+                    return;
                 }
-                const size_t first = chunk * ChunkSize;
-                const size_t last = std::min(first + ChunkSize, starts.size());
-                std::vector<DecodedFunction> functions;
-                functions.reserve(last - first);
-                for (size_t index = first; index < last; ++index) {
-                    functions.push_back(decode(index));
-                }
-                {
-                    std::scoped_lock lock{mutex};
-                    // The swap hands this thread the chunk that was applied from this slot, to
-                    // be freed here rather than on the patching thread.
-                    Slot& slot = ring[chunk % ring.size()];
-                    slot.functions.swap(functions);
-                    slot.ready = true;
-                }
-                slot_ready.notify_one();
+                chunk = next_chunk++;
             }
-        });
+            const size_t first = chunk * ChunkSize;
+            const size_t last = std::min(first + ChunkSize, starts.size());
+            std::vector<DecodedFunction> functions;
+            functions.reserve(last - first);
+            for (size_t index = first; index < last; ++index) {
+                functions.push_back(decode(index));
+            }
+            {
+                std::scoped_lock lock{mutex};
+                // The swap hands this thread the chunk that was applied from this slot, to
+                // be freed here rather than on the patching thread.
+                Slot& slot = ring[chunk % ring.size()];
+                slot.functions.swap(functions);
+                slot.ready = true;
+            }
+            slot_ready.notify_one();
+        }
+    };
+    try {
+        for (size_t thread = 0; thread < num_threads; ++thread) {
+            workers.emplace_back(decode_chunks);
+        }
+    } catch (const std::system_error& e) {
+        // The workers that did start are enough; without any, decode here.
+        LOG_WARNING(Core, "Started {} of {} decode threads: {}", workers.size(), num_threads,
+                    e.what());
+        if (workers.empty()) {
+            run_on_this_thread();
+            return;
+        }
     }
 
     for (size_t chunk = 0; chunk < num_chunks; ++chunk) {
