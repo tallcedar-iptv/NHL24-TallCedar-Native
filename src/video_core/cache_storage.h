@@ -32,6 +32,10 @@ public:
     [[nodiscard]] bool IsOpened() const {
         return opened;
     }
+    /// Reads the cache files on background threads, so that the warm-up, which opens them one at a
+    /// time, finds them in the file cache already scanned. FinishPreload stops the threads.
+    /// NHLPORT_CACHE_PREFETCH=0 turns this off.
+    void Prefetch();
     void FinishPreload();
 
     bool Save(BlobType type, const std::string& name, std::vector<u8>&& data);
@@ -44,6 +48,7 @@ public:
 
 private:
     std::jthread io_worker{};
+    std::vector<std::jthread> prefetchers{};
     std::filesystem::path cache_path{};
     bool opened{};
 };
