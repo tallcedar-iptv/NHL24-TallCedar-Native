@@ -174,6 +174,11 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                     written = file.IsOpen() && file.Write(v) == v.size();
                 }
                 std::error_code ec;
+                // The returned count only says the data reached the stream's buffer: a write that
+                // fails on flush (full disk) shows in the closed file's length.
+                if (written) {
+                    written = std::filesystem::file_size(tmp_path, ec) == v.size() * sizeof(T);
+                }
                 if (written) {
                     std::filesystem::rename(tmp_path, path, ec);
                 }
