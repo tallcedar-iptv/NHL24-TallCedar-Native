@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -697,6 +698,16 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
     Common::AccurateTimer timer{vblank_period};
 
+    // nhlport: after a slow tick (long present, shader compile) the timer used to make up every
+    // missed interval with back-to-back ticks, handing the game a burst of vblank events and
+    // flips with no time between them. Missed slots are now counted, like hardware vblanks that
+    // pass while the game is busy, and the next event lands on the next slot.
+    // NHLPORT_VBLANK_CATCHUP=1 restores the bursts.
+    static const bool catch_up = [] {
+        const char* value = std::getenv("NHLPORT_VBLANK_CATCHUP");
+        return value != nullptr && value[0] == '1';
+    }();
+
     const auto receive_request = [this] -> Request {
         std::scoped_lock lk{mutex};
         if (!requests.empty()) {
@@ -776,6 +787,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
 
         timer.End();
+        if (!catch_up) {
+            if (const u64 missed = timer.DropBacklog(); missed != 0) {
+                std::scoped_lock lock{main_port.vo_mutex};
+                main_port.vblank_status.count += missed;
+                Diag::C::vblank_dropped.fetch_add(missed, std::memory_order_relaxed);
+            }
+        }
     }
 }
 

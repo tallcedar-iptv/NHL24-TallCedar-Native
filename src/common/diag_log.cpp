@@ -120,8 +120,8 @@ struct Counters {
         tc_overlap, tc_incompat, cpu_inval, cp_inval, gpu_inval, refresh, refresh_bytes, streamed,
         snapshots, render_passes, file_opens, file_reads, file_bytes, audio_out, audio_wait_ns,
         threads_created, flip_full, swap_recreates, cs_meta_clear, cs_image_copy, cs_image_clear,
-        cs_hle, vblank_late, presents, present_ns, frame_wait_ns, guest_sleeps, guest_sleep_req_ns,
-        guest_sleep_over_ns;
+        cs_hle, vblank_late, vblank_dropped, presents, present_ns, frame_wait_ns, guest_sleeps,
+        guest_sleep_req_ns, guest_sleep_over_ns;
 };
 
 /// A compute dispatch kind replaced by an emulator fast path (one entry per kind + shader).
@@ -189,6 +189,7 @@ Counters Snapshot() {
         .cs_image_clear = ld(C::cs_image_clear),
         .cs_hle = ld(C::cs_hle),
         .vblank_late = ld(C::vblank_late),
+        .vblank_dropped = ld(C::vblank_dropped),
         .presents = ld(C::presents),
         .present_ns = ld(C::present_ns),
         .frame_wait_ns = ld(C::frame_wait_ns),
@@ -949,8 +950,8 @@ void WriteSummary(State& s, double interval) {
         "fast paths: meta-clear {} image-copy {} image-clear {} hle {} | "
         "files: opens {} reads {} ({} KB) | audio: outputs {} (thread blocked {:.0f} ms) | threads +{} | "
         "flip queue full {} swapchain recreated {} | pacing: vblank late {} (max {:.1f} ms) "
-        "present {:.2f} ms avg (max {:.1f}) frame wait {:.0f} ms guest sleeps {} ({:.0f} ms asked, "
-        "+{:.0f} ms over) | scene {}",
+        "dropped {} present {:.2f} ms avg (max {:.1f}) frame wait {:.0f} ms guest sleeps {} "
+        "({:.0f} ms asked, +{:.0f} ms over) | scene {}",
         interval, frames_part, d(&Counters::gpu_frame), double(d(&Counters::draws)) / frames,
         double(d(&Counters::dispatches)) / frames, double(d(&Counters::render_passes)) / frames,
         double(d(&Counters::gfx_submits)) / frames, double(d(&Counters::asc_submits)) / frames,
@@ -972,6 +973,7 @@ void WriteSummary(State& s, double interval) {
         d(&Counters::threads_created), d(&Counters::flip_full), d(&Counters::swap_recreates),
         d(&Counters::vblank_late),
         double(C::vblank_late_max_ns.exchange(0, std::memory_order_relaxed)) / 1e6,
+        d(&Counters::vblank_dropped),
         d(&Counters::presents)
             ? double(d(&Counters::present_ns)) / double(d(&Counters::presents)) / 1e6
             : 0.0,

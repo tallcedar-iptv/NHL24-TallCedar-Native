@@ -45,6 +45,10 @@ public:
 
     void End();
 
+    /// Forgets whole intervals of lateness instead of making them up with back-to-back ticks;
+    /// returns how many intervals were dropped.
+    u64 DropBacklog();
+
     std::chrono::nanoseconds GetTotalWait() const {
         return total_wait;
     }

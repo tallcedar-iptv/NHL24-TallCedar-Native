@@ -68,6 +68,7 @@ inline std::atomic<u64> cs_image_clear{0}; ///< dispatches replaced by an image 
 inline std::atomic<u64> cs_hle{0};         ///< dispatches executed by a HLE shader implementation
 inline std::atomic<u64> vblank_late{0};    ///< vblank ticks that started > 2 ms after their slot
 inline std::atomic<u64> vblank_late_max_ns{0};  ///< worst vblank lateness since the last summary
+inline std::atomic<u64> vblank_dropped{0};      ///< missed vblank slots counted, not fired late
 inline std::atomic<u64> presents{0};            ///< game frames presented by the vblank thread
 inline std::atomic<u64> present_ns{0};          ///< time the vblank thread spent presenting them
 inline std::atomic<u64> present_max_ns{0};      ///< slowest present since the last summary

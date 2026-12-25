@@ -359,6 +359,16 @@ void AccurateTimer::End() {
         target_interval - std::chrono::duration_cast<std::chrono::nanoseconds>(now - start_time);
 }
 
+u64 AccurateTimer::DropBacklog() {
+    const auto late = -total_wait;
+    if (late <= target_interval / 2) {
+        return 0;
+    }
+    const auto missed = (late + target_interval / 2) / target_interval;
+    total_wait += missed * target_interval;
+    return static_cast<u64>(missed);
+}
+
 std::string GetCurrentThreadName() {
     using namespace Libraries::Kernel;
     if (g_curthread && !g_curthread->name.empty()) {
