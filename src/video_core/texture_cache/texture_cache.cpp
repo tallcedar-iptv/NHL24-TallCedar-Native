@@ -294,12 +294,49 @@ struct TextureOverrideEntry {
     std::vector<u8> data;
 };
 
+// DXGI formats that share a block layout, so a replacement in one fits an image in the other.
+// 0 = a format not listed here (matches any image format).
+u32 OverrideFormatFamily(u32 dxgi) {
+    switch (dxgi) {
+    case 28: case 29: return 28; // RGBA8
+    case 87: case 91: return 87; // BGRA8
+    case 61: return 61;          // R8
+    case 71: case 72: return 71; // BC1
+    case 74: case 75: return 74; // BC2
+    case 77: case 78: return 77; // BC3
+    case 80: return 80;          // BC4
+    case 83: return 83;          // BC5
+    case 98: case 99: return 98; // BC7
+    default: return 0;
+    }
+}
+
 struct TextureOverrideCfg {
     bool enabled{false};
     std::filesystem::path dir;
     std::unordered_map<u64, TextureOverrideEntry> overrides;
     std::unordered_set<u32> target_dims;
     std::unordered_set<u32> target_formats;
+    std::unordered_set<u64> target_keys; ///< (width << 16 | height) << 32 | format family
+
+    // nhlport: whether any override file has this size and block format. Hashing an uploaded
+    // image costs a GPU wait, so images no file could replace are not hashed. Matching size and
+    // format separately (NHLPORT_OVERRIDE_PROBE_WIDE=1 restores it) probed e.g. every
+    // 1024x1024 BC5 normal map because some 512x512 file is BC5.
+    bool MayMatch(u32 width, u32 height, u32 dxgi) const {
+        static const bool wide = [] {
+            const char* v = std::getenv("NHLPORT_OVERRIDE_PROBE_WIDE");
+            return v && *v && *v != '0';
+        }();
+        const u32 dims = (width << 16) | height;
+        // Never wider than the old rule: it only drops size/format pairs no file has.
+        if (dxgi == 0 || target_dims.count(dims) == 0 || target_formats.count(dxgi) == 0) {
+            return false;
+        }
+        // A file in an unrecognised format (family 0) keeps the old rule for its size.
+        return wide || target_keys.count(u64(dims) << 32 | OverrideFormatFamily(dxgi)) != 0 ||
+               target_keys.count(u64(dims) << 32) != 0;
+    }
 };
 
 const TextureOverrideCfg& GetTextureOverrideCfg() {
@@ -365,6 +402,7 @@ const TextureOverrideCfg& GetTextureOverrideCfg() {
             oe.data.assign(file.begin() + data_offset, file.end());
             c.target_dims.insert((w << 16) | h);
             c.target_formats.insert(oe.dxgi);
+            c.target_keys.insert(u64((w << 16) | h) << 32 | OverrideFormatFamily(oe.dxgi));
             c.overrides[hash] = std::move(oe);
             LOG_INFO(Render, "texture override loaded: hash {:016x} ({}x{}, mips {}, dxgi {}) from {}",
                      hash, w, h, mips, oe.dxgi, entry.path().filename().string());
@@ -1264,9 +1302,7 @@ bool TextureCache::MayProbeImage(const Image& image) const {
     }
     const auto& cfg = GetTextureOverrideCfg();
     const u32 dxgi = DxgiFormatFor(info.pixel_format);
-    return cfg.enabled && dxgi != 0 &&
-           cfg.target_dims.count((info.size.width << 16) | info.size.height) != 0 &&
-           cfg.target_formats.count(dxgi) != 0;
+    return cfg.enabled && cfg.MayMatch(info.size.width, info.size.height, dxgi);
 }
 
 u64 TextureCache::GuestContentKey(const Image& image) {
@@ -1458,7 +1494,7 @@ void TextureCache::ApplyTextureOverride(Image& image, u64 guest_key) {
         const char* v = std::getenv("NHLPORT_LOG_BIND");
         return v && *v && *v != '0';
     }();
-    if ((dxgi == 0 || cfg.target_dims.count((w << 16) | h) == 0 || cfg.target_formats.count(dxgi) == 0) && !log_all) {
+    if (!cfg.MayMatch(w, h, dxgi) && !log_all) {
         return;
     }
 
