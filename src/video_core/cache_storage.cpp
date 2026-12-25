@@ -181,11 +181,33 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                 }
                 if (written) {
                     std::filesystem::rename(tmp_path, path, ec);
+                    // A virus scanner or another program can hold either file without delete
+                    // sharing for a moment.
+                    for (int attempt = 0; ec && attempt < 3; ++attempt) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        std::filesystem::rename(tmp_path, path, ec);
+                    }
+                    if (ec) {
+                        // Still held: write straight to the blob.
+                        bool opened_blob{};
+                        {
+                            const auto file = IOFile{path, FileAccessMode::Create};
+                            opened_blob = file.IsOpen();
+                            written = opened_blob && file.Write(v) == v.size();
+                        }
+                        if (written) {
+                            written = std::filesystem::file_size(path, ec) == v.size() * sizeof(T);
+                        }
+                        // Opening emptied the blob, so a short one is removed.
+                        if (opened_blob && !written) {
+                            std::filesystem::remove(path, ec);
+                        }
+                    }
                 }
-                if (!written || ec) {
+                if (!written) {
                     LOG_ERROR(Render, "Failed to write {}", path.string());
-                    std::filesystem::remove(tmp_path, ec);
                 }
+                std::filesystem::remove(tmp_path, ec);
             }
         }};
         std::scoped_lock lock{m_request};
