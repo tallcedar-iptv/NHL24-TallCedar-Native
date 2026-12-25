@@ -132,15 +132,34 @@ int main(int argc, char* argv[]) {
         const auto exe_dir = Common::FS::GetExecutableDirectory();
         const auto& user_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
         std::vector<std::filesystem::path> candidates;
+        std::string configured_game;
         if (std::ifstream in{user_dir / "game_path.txt"}; in) {
             std::string line;
-            if (std::getline(in, line) && !line.empty()) {
-                if (line.ends_with('\r')) {
-                    line.pop_back();
-                }
+            std::getline(in, line);
+            if (line.starts_with("\xEF\xBB\xBF")) {
+                line.erase(0, 3);
+            }
+            const auto first = line.find_first_not_of(" \t\r");
+            const auto last = line.find_last_not_of(" \t\r");
+            line =
+                first == std::string::npos ? std::string{} : line.substr(first, last - first + 1);
+            if (line.size() >= 2 && line.front() == '"' && line.back() == '"') {
+                line = line.substr(1, line.size() - 2);
+            }
+            if (!line.empty()) {
                 std::filesystem::path configured_path{line};
-                candidates.push_back(configured_path.is_absolute() ? std::move(configured_path)
-                                                                   : exe_dir / configured_path);
+                if (!configured_path.is_absolute()) {
+                    configured_path = exe_dir / configured_path;
+                }
+                if (std::filesystem::is_directory(configured_path, ec)) {
+                    configured_path /= "eboot.bin";
+                }
+                configured_game = Common::FS::PathToUTF8String(configured_path);
+                if (!std::filesystem::is_regular_file(configured_path, ec)) {
+                    std::cerr << "user/game_path.txt points to " << configured_game
+                              << ", which is not a file." << std::endl;
+                }
+                candidates.push_back(std::move(configured_path));
             }
         }
         candidates.push_back(exe_dir / "game" / "eboot.bin");
@@ -153,10 +172,15 @@ int main(int argc, char* argv[]) {
             }
         }
         if (default_game_path.empty()) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHLPORT_TITLE,
-                                     "NHL 24 game files were not found.\n\nPut the game dump into "
-                                     "the 'game' folder next to this program (game/eboot.bin) or "
-                                     "write the full path of eboot.bin into user/game_path.txt.",
+            std::string missing_game =
+                "NHL 24 game files were not found.\n\nPut the game dump into the 'game' folder "
+                "next to this program (game/eboot.bin) or write the full path of eboot.bin into "
+                "user/game_path.txt.";
+            if (!configured_game.empty()) {
+                missing_game += "\n\nuser/game_path.txt points to:\n" + configured_game;
+            }
+            std::cerr << missing_game << std::endl;
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHLPORT_TITLE, missing_game.c_str(),
                                      nullptr);
             return -1;
         }
