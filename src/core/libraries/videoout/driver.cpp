@@ -573,7 +573,18 @@ void VideoOutDriver::Flip(const Request& req) {
     presenter->SetHDR(req.port->is_hdr);
 
     // Present the frame.
-    presenter->Present(req.frame);
+    if (Diag::Enabled()) {
+        const auto present_start = std::chrono::steady_clock::now();
+        presenter->Present(req.frame);
+        const u64 ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - present_start)
+                           .count();
+        Diag::C::presents.fetch_add(1, std::memory_order_relaxed);
+        Diag::C::present_ns.fetch_add(ns, std::memory_order_relaxed);
+        Diag::C::StoreMax(Diag::C::present_max_ns, ns);
+    } else {
+        presenter->Present(req.frame);
+    }
 
     // Update flip status.
     auto* port = req.port;
@@ -699,6 +710,14 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     u32 trigger_poll = 0;
     while (!token.stop_requested()) {
         timer.Start();
+
+        if (Diag::Enabled()) {
+            const auto late = -timer.GetTotalWait().count();
+            if (late > 2'000'000) {
+                Diag::C::vblank_late.fetch_add(1, std::memory_order_relaxed);
+                Diag::C::StoreMax(Diag::C::vblank_late_max_ns, static_cast<u64>(late));
+            }
+        }
 
         // nhlport: file-based RenderDoc capture trigger, checked twice a second.
         if (++trigger_poll % 30 == 0 && Diag::Enabled()) {

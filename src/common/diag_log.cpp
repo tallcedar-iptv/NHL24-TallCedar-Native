@@ -120,7 +120,8 @@ struct Counters {
         tc_overlap, tc_incompat, cpu_inval, cp_inval, gpu_inval, refresh, refresh_bytes, streamed,
         snapshots, render_passes, file_opens, file_reads, file_bytes, audio_out, audio_wait_ns,
         threads_created, flip_full, swap_recreates, cs_meta_clear, cs_image_copy, cs_image_clear,
-        cs_hle;
+        cs_hle, vblank_late, presents, present_ns, frame_wait_ns, guest_sleeps, guest_sleep_req_ns,
+        guest_sleep_over_ns;
 };
 
 /// A compute dispatch kind replaced by an emulator fast path (one entry per kind + shader).
@@ -187,6 +188,13 @@ Counters Snapshot() {
         .cs_image_copy = ld(C::cs_image_copy),
         .cs_image_clear = ld(C::cs_image_clear),
         .cs_hle = ld(C::cs_hle),
+        .vblank_late = ld(C::vblank_late),
+        .presents = ld(C::presents),
+        .present_ns = ld(C::present_ns),
+        .frame_wait_ns = ld(C::frame_wait_ns),
+        .guest_sleeps = ld(C::guest_sleeps),
+        .guest_sleep_req_ns = ld(C::guest_sleep_req_ns),
+        .guest_sleep_over_ns = ld(C::guest_sleep_over_ns),
     };
 }
 
@@ -940,7 +948,9 @@ void WriteSummary(State& s, double interval) {
         "({} KB) streamed {} snapshots {} | dropped draws: no-pipeline {} bind-fail {} | compute "
         "fast paths: meta-clear {} image-copy {} image-clear {} hle {} | "
         "files: opens {} reads {} ({} KB) | audio: outputs {} (thread blocked {:.0f} ms) | threads +{} | "
-        "flip queue full {} swapchain recreated {} | scene {}",
+        "flip queue full {} swapchain recreated {} | pacing: vblank late {} (max {:.1f} ms) "
+        "present {:.2f} ms avg (max {:.1f}) frame wait {:.0f} ms guest sleeps {} ({:.0f} ms asked, "
+        "+{:.0f} ms over) | scene {}",
         interval, frames_part, d(&Counters::gpu_frame), double(d(&Counters::draws)) / frames,
         double(d(&Counters::dispatches)) / frames, double(d(&Counters::render_passes)) / frames,
         double(d(&Counters::gfx_submits)) / frames, double(d(&Counters::asc_submits)) / frames,
@@ -960,7 +970,15 @@ void WriteSummary(State& s, double interval) {
         d(&Counters::file_bytes) >> 10,
         d(&Counters::audio_out), double(d(&Counters::audio_wait_ns)) / 1e6,
         d(&Counters::threads_created), d(&Counters::flip_full), d(&Counters::swap_recreates),
-        ResolutionHistogram(s, true));
+        d(&Counters::vblank_late),
+        double(C::vblank_late_max_ns.exchange(0, std::memory_order_relaxed)) / 1e6,
+        d(&Counters::presents)
+            ? double(d(&Counters::present_ns)) / double(d(&Counters::presents)) / 1e6
+            : 0.0,
+        double(C::present_max_ns.exchange(0, std::memory_order_relaxed)) / 1e6,
+        double(d(&Counters::frame_wait_ns)) / 1e6, d(&Counters::guest_sleeps),
+        double(d(&Counters::guest_sleep_req_ns)) / 1e6,
+        double(d(&Counters::guest_sleep_over_ns)) / 1e6, ResolutionHistogram(s, true));
     s.prev_summary = cur;
     WriteStamped(s, "summary", line);
 }

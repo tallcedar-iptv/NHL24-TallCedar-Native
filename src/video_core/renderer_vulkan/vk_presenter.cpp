@@ -1134,6 +1134,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 }
 
 Frame* Presenter::GetRenderFrame() {
+    const bool measure = Diag::Enabled();
+    const auto wait_start =
+        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // Wait for free presentation frames
     Frame* frame;
     {
@@ -1173,6 +1176,12 @@ Frame* Presenter::GetRenderFrame() {
         if (result == vk::Result::eTimeout) {
             continue;
         }
+    }
+    if (measure) {
+        Diag::C::frame_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - wait_start)
+                                             .count(),
+                                         std::memory_order_relaxed);
     }
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||

@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "common/assert.h"
+#include "common/diag_log.h"
 #include "common/native_clock.h"
 #include "common/thread.h"
 #include "core/libraries/kernel/kernel.h"
@@ -62,7 +63,19 @@ static s32 posix_nanosleep_impl(const OrbisKernelTimespec* rqtp, OrbisKernelTime
     }
     const auto duration = std::chrono::nanoseconds(rqtp->tv_sec * 1'000'000'000 + rqtp->tv_nsec);
     std::chrono::nanoseconds remain;
+    const bool measure = Diag::Enabled();
+    const auto sleep_start =
+        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto uninterrupted = Common::AccurateSleep(duration, &remain, interruptible);
+    if (measure) {
+        const auto slept = std::chrono::steady_clock::now() - sleep_start;
+        Diag::C::guest_sleeps.fetch_add(1, std::memory_order_relaxed);
+        Diag::C::guest_sleep_req_ns.fetch_add(duration.count(), std::memory_order_relaxed);
+        if (uninterrupted && slept > duration) {
+            Diag::C::guest_sleep_over_ns.fetch_add((slept - duration).count(),
+                                                   std::memory_order_relaxed);
+        }
+    }
     if (rmtp) {
         rmtp->tv_sec = remain.count() / 1'000'000'000;
         rmtp->tv_nsec = remain.count() % 1'000'000'000;
