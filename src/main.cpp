@@ -35,6 +35,16 @@
 #include <sys/sysctl.h>
 #endif
 
+// game_path.txt is UTF-8 (launcher.exe and Notepad write it that way), but on Windows a path made
+// from a std::string is read in the ANSI code page. A file that is not valid UTF-8 is ANSI.
+static std::filesystem::path PathFromGamePathFile(const std::string& text) {
+    try {
+        return std::filesystem::path{std::u8string{text.begin(), text.end()}};
+    } catch (const std::system_error&) {
+        return std::filesystem::path{text};
+    }
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
@@ -147,7 +157,7 @@ int main(int argc, char* argv[]) {
                 line = line.substr(1, line.size() - 2);
             }
             if (!line.empty()) {
-                std::filesystem::path configured_path{line};
+                std::filesystem::path configured_path = PathFromGamePathFile(line);
                 if (!configured_path.is_absolute()) {
                     configured_path = exe_dir / configured_path;
                 }
