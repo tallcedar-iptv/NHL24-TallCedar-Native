@@ -295,11 +295,13 @@ struct TextureOverrideEntry {
 };
 
 // DXGI formats that share a block layout, so a replacement in one fits an image in the other.
+// RGBA8 and BGRA8 count as one: the bytes are copied as they are, so such a file does replace the
+// image (red and blue swapped unless its author allowed for that).
 // 0 = a format not listed here (matches any image format).
 u32 OverrideFormatFamily(u32 dxgi) {
     switch (dxgi) {
     case 28: case 29: return 28; // RGBA8
-    case 87: case 91: return 87; // BGRA8
+    case 87: case 91: return 28; // BGRA8
     case 61: return 61;          // R8
     case 71: case 72: return 71; // BC1
     case 74: case 75: return 74; // BC2
