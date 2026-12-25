@@ -117,6 +117,10 @@ inline const Phrase* PhraseAt(std::string_view text, size_t pos) {
         if (!EqualsIgnoreCase(text.substr(pos, p.from.size()), p.from)) {
             continue;
         }
+        // The Phoenix Coyotes are history and keep their name.
+        if (p.from == "Coyotes" && pos >= 8 && EqualsIgnoreCase(text.substr(pos - 8, 8), "Phoenix ")) {
+            continue;
+        }
         const size_t end = pos + p.from.size();
         if (end < text.size() && IsWordChar(text[end])) {
             continue;
@@ -170,12 +174,17 @@ inline bool MayContainPhrase(std::string_view text) {
     return false;
 }
 
+// Capitals only: "Ari" is also a first name.
+inline bool IsArizonaAbbreviation(const char* val) {
+    const std::string_view text{val != nullptr ? val : ""};
+    return text == "PHX" || text == "ARZ" || text == "ARI";
+}
+
 inline bool IsTeamIdentity(const char* val) {
     return EqualsIgnoreCase(val, "Arizona") || EqualsIgnoreCase(val, "Utah") ||
            EqualsIgnoreCase(val, "Coyotes") || EqualsIgnoreCase(val, "Mammoth") ||
            EqualsIgnoreCase(val, "Arizona Coyotes") || EqualsIgnoreCase(val, "Utah Mammoth") ||
-           EqualsIgnoreCase(val, "ARZ") || EqualsIgnoreCase(val, "ARI") ||
-           EqualsIgnoreCase(val, "PHX") || EqualsIgnoreCase(val, "UTA");
+           IsArizonaAbbreviation(val) || EqualsIgnoreCase(val, "UTA");
 }
 
 inline bool KeyIn(const char* key, std::initializer_list<std::string_view> names) {
@@ -185,11 +194,6 @@ inline bool KeyIn(const char* key, std::initializer_list<std::string_view> names
         }
     }
     return false;
-}
-
-inline bool IsArizonaAbbreviation(const char* val) {
-    return EqualsIgnoreCase(val, "PHX") || EqualsIgnoreCase(val, "ARZ") ||
-           EqualsIgnoreCase(val, "ARI");
 }
 
 // Per-thread state of the map being filled: the game fills one team's map with a run of inserts.
@@ -275,11 +279,8 @@ inline const char* Rewrite(MapState& state, const void* map, const char* key, co
         return val;
     }
     // Keys the list above does not name: the team's own words are replaced wherever they appear.
-    // "Arizona" and the abbreviations are also a state name and short codes, so they are only
-    // replaced in a map that already named the team.
-    if (team_word_before && EqualsIgnoreCase(val, "Arizona")) {
-        return swap("Utah");
-    }
+    // The abbreviations are also short codes, so they are only replaced in a map that already
+    // named the team. A plain "Arizona" under another key is left: it can be a birth state.
     if (team_word_before && IsArizonaAbbreviation(val)) {
         return swap("UTA");
     }
