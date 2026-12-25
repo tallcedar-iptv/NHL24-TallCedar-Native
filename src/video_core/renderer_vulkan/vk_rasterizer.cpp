@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/vram_reclaim.h"
 
 namespace Vulkan {
 
@@ -470,7 +471,38 @@ void Rasterizer::Finish() {
     scheduler.Finish();
 }
 
+// nhlport: texture collection and staging trim count in OnSubmit calls, sized for a game that calls
+// sceGnmSubmitDone every frame. NHL 24 calls it about once every 240 flips, so "idle for 60 ticks"
+// became four minutes and at most 20 images were freed every four seconds. While video memory is
+// above the collector's pressure mark, one extra pass runs every NHLPORT_GC_FRAMES flips without a
+// SubmitDone (default 30; 0 turns the extra passes off, as does NHLPORT_VRAM_GC=0). Below that mark
+// nothing changes.
+static u64 MaintenanceFrames() {
+    static const u64 frames = [] {
+        const char* env = std::getenv("NHLPORT_GC_FRAMES");
+        return env && *env ? std::strtoull(env, nullptr, 10) : 30ULL;
+    }();
+    return frames;
+}
+
+bool Rasterizer::MaintainBetweenSubmitDones() {
+    const u64 frame = VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed);
+    if (MaintenanceFrames() == 0 || !VideoCore::VramReclaim::Enabled(VideoCore::VramReclaim::Superseded) ||
+        frame - last_maintenance_frame < MaintenanceFrames()) {
+        return false;
+    }
+    last_maintenance_frame = frame;
+    if (!texture_cache.IsMemoryPressured()) {
+        return false;
+    }
+    texture_cache.ProcessDownloadImages();
+    texture_cache.RunGarbageCollector();
+    runtime.TickFrame();
+    return true;
+}
+
 void Rasterizer::OnSubmit() {
+    last_maintenance_frame = VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed);
     buffer_cache.TickFrame();
     texture_cache.ProcessDownloadImages();
     texture_cache.RunGarbageCollector();

@@ -42,6 +42,8 @@ No game files, saves, or modified Utah `.dds` textures are bundled here. Overtim
 
 With bit 0 clear (`NHLPORT_VRAM_GC=0`) the texture cache takes the v0.9.5 code paths: `GarbageCollectImages` runs the upstream body (no `Collected` flag, no download queue, no edge hashes, 160/80/16 ticks) and `DownloadImageMemory` runs the upstream mip-0 download (no detiling).
 
+`NHLPORT_GC_FRAMES` (default `30`; `0` off): NHL 24 reports a finished frame to the collector only about every 240 frames. While video memory is above the pressure mark, the collector also runs every this many frames.
+
 Diagnostics: run with `NHLPORT_DIAG=1` for the memory-detail line in the overlay (F1).
 
 ## Running

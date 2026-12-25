@@ -316,6 +316,12 @@ public:
     /// Runs the garbage collector.
     void RunGarbageCollector();
 
+    /// nhlport: true when video memory use is high enough for the collector's pressure pass.
+    [[nodiscard]] bool IsMemoryPressured() const {
+        return instance.CanReportMemoryUsage() &&
+               instance.GetDeviceMemoryUsage() >= pressure_gc_memory;
+    }
+
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
         using FuncReturn = typename std::invoke_result<Func, ImageId, Image&>::type;

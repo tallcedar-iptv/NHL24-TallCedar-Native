@@ -240,6 +240,8 @@ void Liverpool::Process(std::stop_token stoken) {
                 rasterizer->Flush();
             }
             submit_done = false;
+        } else if (rasterizer && rasterizer->MaintainBetweenSubmitDones()) {
+            rasterizer->Flush();
         }
 
         Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
