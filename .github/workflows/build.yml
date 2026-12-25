@@ -179,6 +179,12 @@ jobs:
         echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
         echo "shorthash=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
 
+    # ccache-action installs ccache with unzip, which the windows-2022 image's Git bash lacks
+    # (exit 127); with ccache already on PATH the action skips its own install.
+    - name: Install ccache
+      shell: pwsh
+      run: choco install ccache --no-progress -y
+
     - name: Cache CMake Build
       uses: hendrikmuhs/ccache-action@v1.2.21
       env:
@@ -203,8 +209,12 @@ jobs:
         $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         "CLANG_CL=$((Join-Path $bin 'clang-cl.exe').Replace([char]92, [char]47))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+    # No precompiled headers in CI: with a warm ccache, clang-cl's .pch comes back from the cache
+    # stamped with the previous run's cmake_pch.cxx mtime, and every file that includes it fails
+    # with "has been modified since the precompiled header ... was built". ccache still caches
+    # every object, so the build stays fast. Local and release builds keep their PCH.
     - name: Configure CMake
-      run: cmake --fresh -G Ninja -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_COMPILER="$env:CLANG_CL" -DCMAKE_CXX_COMPILER="$env:CLANG_CL" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      run: cmake --fresh -G Ninja -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_COMPILER="$env:CLANG_CL" -DCMAKE_CXX_COMPILER="$env:CLANG_CL" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
 
     - name: Build nhl24.exe
       run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel $env:NUMBER_OF_PROCESSORS
