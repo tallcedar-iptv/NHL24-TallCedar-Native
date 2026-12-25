@@ -187,7 +187,7 @@ inline bool IsTeamIdentity(const char* val) {
            IsArizonaAbbreviation(val) || EqualsIgnoreCase(val, "UTA");
 }
 
-inline bool KeyIn(const char* key, std::initializer_list<std::string_view> names) {
+inline bool KeyIn(std::string_view key, std::initializer_list<std::string_view> names) {
     for (const auto name : names) {
         if (EqualsIgnoreCase(key, name)) {
             return true;
@@ -234,38 +234,41 @@ inline const char* Rewrite(MapState& state, const void* map, const char* key, co
         return out ? out : to.data();
     };
 
-    if (KeyIn(key,
+    // Measured once: it is compared against every name below.
+    const std::string_view name{key};
+
+    if (KeyIn(name,
               {"TeamCity", "CityName", "CategoryName", "FranchiseCategory", "City", "TeamCityName",
                "TeamNameLine1", "UserTeamNameLine1", "FranchiseTeamNameLine1",
                "OpponentTeamNameLine1", "NameLine1", "Line1Name", "Team_Line1Name", "Line1"})) {
         if (allow_empty || EqualsIgnoreCase(val, "Arizona")) {
             return swap("Utah");
         }
-    } else if (KeyIn(key, {"TileName"})) {
+    } else if (KeyIn(name, {"TileName"})) {
         if (EqualsIgnoreCase(val, "Arizona")) {
             return swap("Utah");
         }
-    } else if (KeyIn(key, {"TeamFullName", "FullName"})) {
+    } else if (KeyIn(name, {"TeamFullName", "FullName"})) {
         if (allow_empty || EqualsIgnoreCase(val, "Arizona Coyotes")) {
             return swap("Utah Mammoth");
         }
-    } else if (KeyIn(key,
+    } else if (KeyIn(name,
                      {"TeamName", "TeamNameLine2", "UserTeamNameLine2", "FranchiseTeamNameLine2",
                       "OpponentTeamNameLine2", "NameLine2", "Line2Name", "Team_Line2Name",
                       "teamLine2Name", "Line2", "TeamNickname", "NickName", "Nickname"})) {
         if (allow_empty || EqualsIgnoreCase(val, "Coyotes")) {
             return swap("Mammoth");
         }
-    } else if (KeyIn(key, {"TeamAbbrName", "AbbrName", "TeamAbbreviation", "TeamAbbr",
+    } else if (KeyIn(name, {"TeamAbbrName", "AbbrName", "TeamAbbreviation", "TeamAbbr",
                            "Abbreviation"})) {
         if (allow_empty || IsArizonaAbbreviation(val)) {
             return swap("UTA");
         }
-    } else if (KeyIn(key, {"ArenaName", "StadiumName", "VenueName", "Arena", "Stadium", "Venue"})) {
+    } else if (KeyIn(name, {"ArenaName", "StadiumName", "VenueName", "Arena", "Stadium", "Venue"})) {
         if (allow_empty || EqualsIgnoreCase(val, "Arizona Arena")) {
             return swap("Delta Center", false);
         }
-    } else if (KeyIn(key, {"ArenaCity", "StadiumCity", "VenueCity", "ArenaLocation",
+    } else if (KeyIn(name, {"ArenaCity", "StadiumCity", "VenueCity", "ArenaLocation",
                            "StadiumLocation"})) {
         if (allow_empty || EqualsIgnoreCase(val, "Tempe, AZ")) {
             return swap("Salt Lake City, UT", false);
