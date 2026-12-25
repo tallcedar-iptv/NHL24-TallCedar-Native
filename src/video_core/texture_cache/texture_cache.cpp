@@ -1,18 +1,19 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <cstdlib>
-#include <cstring>
-#include <string_view>
 #include <array>
 #include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <span>
+#include <string_view>
+#include <tuple>
+#include <xxhash.h>
 #include "common/diag_log.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
-#include <tuple>
-#include <limits>
-#include <xxhash.h>
 
 #include "common/assert.h"
 #include "common/thread.h"
@@ -1103,35 +1104,195 @@ void TextureCache::ApplyPortraitOverride(Image& image) {
     InstallPortrait(image, multi ? 0 : DetectSelectedPlayerId(true));
 }
 
-void TextureCache::ApplyTextureOverride(Image& image) {
+namespace {
+
+// One NHLPORT_ARRAY_BLANK / array_blank.txt rule: "WxH:Format:layerMaskHex" with an optional
+// ":N" (only the Nth matching array, in first-seen order) or ":H" (only layers whose content hash
+// is a known blank target). "*" in place of WxH matches arrays of any size.
+struct BlankRule {
+    u32 width{};
+    u32 height{};
+    bool any_size{};
+    std::string format;
+    u64 mask{};
+    s32 index{-1};
+    bool by_hash{};
+};
+
+const std::vector<BlankRule>& GetBlankRules() {
+    static const std::vector<BlankRule> rules = [] {
+        const char* v = std::getenv("NHLPORT_ARRAY_BLANK");
+        std::string s(v ? v : "");
+        if (s.empty()) {
+            // Same spec from <user>/array_blank.txt (first line), so it survives without env vars.
+            std::ifstream in(Common::FS::GetUserPath(Common::FS::PathType::UserDir) /
+                             "array_blank.txt");
+            std::getline(in, s);
+            while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
+                s.pop_back();
+            }
+        }
+        if (s.empty()) {
+            // Default: hide the leftover Coyotes chest crest / shoulder patches on Utah jerseys
+            // (hashes below) in jersey arrays of every size, leaving every other team's layers
+            // alone.
+            s = "*:Bc3Srgb:0f:H";
+        }
+        std::vector<BlankRule> out;
+        size_t pos = 0;
+        while (pos < s.size()) {
+            size_t end = s.find(';', pos);
+            if (end == std::string::npos)
+                end = s.size();
+            const std::string item = s.substr(pos, end - pos);
+            pos = end + 1;
+            const size_t c1 = item.find(':');
+            const size_t c2 = c1 == std::string::npos ? std::string::npos : item.find(':', c1 + 1);
+            if (c1 == std::string::npos || c2 == std::string::npos)
+                continue;
+            BlankRule r;
+            const std::string dims = item.substr(0, c1);
+            if (dims == "*") {
+                r.any_size = true;
+            } else if (std::sscanf(dims.c_str(), "%ux%u", &r.width, &r.height) != 2) {
+                continue;
+            }
+            r.format = item.substr(c1 + 1, c2 - c1 - 1);
+            r.mask = std::strtoull(item.substr(c2 + 1).c_str(), nullptr, 16);
+            const size_t c3 = item.find(':', c2 + 1);
+            if (c3 != std::string::npos && item.size() > c3 + 1) {
+                if (item[c3 + 1] == 'H') {
+                    r.by_hash = true;
+                } else {
+                    r.index = s32(std::strtol(item.substr(c3 + 1).c_str(), nullptr, 10));
+                }
+            }
+            out.push_back(std::move(r));
+        }
+        return out;
+    }();
+    return rules;
+}
+
+bool BlankRuleMatches(const BlankRule& r, u32 w, u32 h, const std::string& fmt) {
+    return (r.any_size || (r.width == w && r.height == h)) &&
+           fmt.find(r.format) != std::string::npos;
+}
+
+// Mip level whose layer hashes identify a crest. 128x128 when the chain has it, so the same art
+// is recognised in a 512x512 array (mip 2, as before) and in larger or smaller copies of it.
+u32 BlankHashLevel(u32 w, u32 h, u32 levels) {
+    for (u32 m = 0; m < levels; ++m) {
+        if (std::max(w >> m, 1u) == 128 && std::max(h >> m, 1u) == 128) {
+            return m;
+        }
+    }
+    return std::min<u32>(2, levels - 1);
+}
+
+// Results of downloading an image to hash it, keyed by the hash of the guest memory it was
+// uploaded from. Every download waits for the GPU to go idle (scheduler.Finish), and the same
+// texture is uploaded again whenever it is re-created or rewritten, so a known texture is not
+// downloaded twice.
+struct ProbeResult {
+    u64 content_hash{};
+    std::array<u64, 4> layer_hash{};
+};
+
+std::mutex probe_mutex;
+std::unordered_map<u64, ProbeResult> probe_results;
+std::atomic<u64> probe_downloads{0};
+std::atomic<u64> probe_reused{0};
+
+bool FindProbe(u64 key, ProbeResult& out) {
+    if (key == 0) {
+        return false;
+    }
+    std::scoped_lock lk{probe_mutex};
+    const auto it = probe_results.find(key);
+    if (it == probe_results.end()) {
+        return false;
+    }
+    out = it->second;
+    return true;
+}
+
+void StoreProbe(u64 key, const ProbeResult& r) {
+    if (key == 0) {
+        return;
+    }
+    std::scoped_lock lk{probe_mutex};
+    if (probe_results.size() >= 65536) {
+        probe_results.clear();
+    }
+    probe_results[key] = r;
+}
+
+void CountProbe(bool reused) {
+    const u64 reused_n = reused ? probe_reused.fetch_add(1) + 1 : probe_reused.load();
+    const u64 downloads = reused ? probe_downloads.load() : probe_downloads.fetch_add(1) + 1;
+    if (((reused_n + downloads) & 1023) == 0) {
+        LOG_INFO(
+            Render,
+            "texture override/blank checks: {} downloads (GPU waits), {} reused without waiting",
+            downloads, reused_n);
+    }
+}
+
+} // namespace
+
+bool TextureCache::MayProbeImage(const Image& image) const {
+    const auto& info = image.info;
+    if (info.props.is_depth || info.num_samples > 1 || info.props.is_volume ||
+        image.usage.render_target) {
+        return false;
+    }
+    if (info.resources.layers > 1) {
+        const std::string fmt = vk::to_string(info.pixel_format);
+        for (const auto& r : GetBlankRules()) {
+            if (r.by_hash && BlankRuleMatches(r, info.size.width, info.size.height, fmt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    const auto& cfg = GetTextureOverrideCfg();
+    const u32 dxgi = DxgiFormatFor(info.pixel_format);
+    return cfg.enabled && dxgi != 0 &&
+           cfg.target_dims.count((info.size.width << 16) | info.size.height) != 0 &&
+           cfg.target_formats.count(dxgi) != 0;
+}
+
+u64 TextureCache::GuestContentKey(const Image& image) {
+    const auto& info = image.info;
+    if (info.guest_size == 0 ||
+        buffer_cache.IsRegionGpuModified(info.guest_address, info.guest_size) ||
+        !Core::Memory::Instance()->IsValidMapping(info.guest_address, info.guest_size)) {
+        return 0;
+    }
+    const u64 seed = HashCombine(
+        HashCombine(u64(info.size.width) << 32 | info.size.height, u64(info.pixel_format)),
+        u64(info.resources.layers) << 32 | info.resources.levels);
+    const u64 key =
+        XXH3_64bits_withSeed(std::bit_cast<const u8*>(info.guest_address), info.guest_size, seed);
+    return key ? key : 1;
+}
+
+void TextureCache::ApplyTextureOverride(Image& image, u64 guest_key) {
+    // Only reuse an earlier result when the guest memory did not change while it was uploaded.
+    const u64 key = guest_key != 0 && guest_key == GuestContentKey(image) ? guest_key : 0;
+
     // nhlport debug: NHLPORT_ARRAY_BLANK="WxH:FormatSubstr:layerMaskHex;..." zeroes the chosen layers
     // (all mips) of matching texture arrays, so we can find which array layer draws the Coyotes crest.
     // NHLPORT_ARRAY_LOG=1 logs every array image seen.
     {
         const auto& ai = image.info;
-        static const std::string blank_spec = [] {
-            const char* v = std::getenv("NHLPORT_ARRAY_BLANK");
-            std::string s(v ? v : "");
-            if (s.empty()) {
-                // Same spec from <user>/array_blank.txt (first line), so it survives without env vars.
-                std::ifstream in(Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "array_blank.txt");
-                std::getline(in, s);
-                while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
-                    s.pop_back();
-                }
-            }
-            if (s.empty()) {
-                // Default: hide the leftover Coyotes chest crest / shoulder patches on Utah jerseys
-                // (hashes below), leaving every other team's crest layers alone.
-                s = "512x512:Bc3Srgb:0f:H";
-            }
-            return s;
-        }();
         static const bool arr_log = [] {
             const char* v = std::getenv("NHLPORT_ARRAY_LOG");
             return v && *v && *v != '0';
         }();
-        if ((!blank_spec.empty() || arr_log) && ai.resources.layers > 1 && !ai.props.is_volume &&
+        const auto& rules = GetBlankRules();
+        if ((!rules.empty() || arr_log) && ai.resources.layers > 1 && !ai.props.is_volume &&
             !ai.props.is_depth && ai.num_samples <= 1 && !image.usage.render_target) {
             const u32 aw = ai.size.width;
             const u32 ah = ai.size.height;
@@ -1140,104 +1301,111 @@ void TextureCache::ApplyTextureOverride(Image& image) {
                 LOG_INFO(Render, "ARRAYSEEN {}x{} {} layers {} levels {} @ {:#x}", aw, ah, afmt,
                          u32(ai.resources.layers), u32(ai.resources.levels), ai.guest_address);
             }
-            size_t pos = 0;
-            while (pos < blank_spec.size()) {
-                size_t end = blank_spec.find(';', pos);
-                if (end == std::string::npos) end = blank_spec.size();
-                const std::string item = blank_spec.substr(pos, end - pos);
-                pos = end + 1;
-                const size_t c1 = item.find(':');
-                const size_t c2 = item.find(':', c1 == std::string::npos ? 0 : c1 + 1);
-                if (c1 == std::string::npos || c2 == std::string::npos) continue;
-                if (item.substr(0, c1) != fmt::format("{}x{}", aw, ah)) continue;
-                if (afmt.find(item.substr(c1 + 1, c2 - c1 - 1)) == std::string::npos) continue;
-                const u64 mask = std::strtoull(item.substr(c2 + 1).c_str(), nullptr, 16);
-                // Optional 4th field "WxH:Fmt:mask:N": only blank the Nth (0-based) matching array in
-                // the order first seen (by guest address), so one player model's crest can be hit alone.
-                const size_t c3 = item.find(':', c2 + 1);
-                // "...:H" instead of an index: blank only layers whose content hash (mip 2) is listed in
-                // <user>/array_blank_hashes.txt (one hex hash per line). Hashes of layers 0-3 are always logged.
-                const bool by_hash = c3 != std::string::npos && item.size() > c3 + 1 && item[c3 + 1] == 'H';
-                if (c3 != std::string::npos && !by_hash) {
+            const u32 lv = u32(ai.resources.levels);
+            const auto abx = vk::blockExtent(ai.pixel_format)[0];
+            const auto aby = vk::blockExtent(ai.pixel_format)[1];
+            const u32 absz = vk::blockSize(ai.pixel_format);
+            bool have_hashes = false;
+            std::array<u64, 4> layer_hash{};
+            const auto layer_hashes = [&]() -> const std::array<u64, 4>& {
+                if (have_hashes) {
+                    return layer_hash;
+                }
+                have_hashes = true;
+                ProbeResult known;
+                if (FindProbe(key, known)) {
+                    CountProbe(true);
+                    layer_hash = known.layer_hash;
+                    return layer_hash;
+                }
+                const u32 hm = BlankHashLevel(aw, ah, lv);
+                const u32 hw = std::max(aw >> hm, 1u);
+                const u32 hh = std::max(ah >> hm, 1u);
+                const u64 hsz =
+                    u64(Common::DivCeil(hw, u32(abx))) * Common::DivCeil(hh, u32(aby)) * absz;
+                const u32 nl = std::min<u32>(ai.resources.layers, 4);
+                const auto hbuf =
+                    runtime.GetStagingPool().Request(hsz * nl, MemoryType::HostCached, 16, false);
+                std::vector<vk::BufferImageCopy> hc;
+                for (u32 l = 0; l < nl; ++l) {
+                    hc.push_back({
+                        .bufferOffset = hbuf.offset + l * hsz,
+                        .bufferRowLength = 0,
+                        .bufferImageHeight = 0,
+                        .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                                             .mipLevel = hm,
+                                             .baseArrayLayer = l,
+                                             .layerCount = 1},
+                        .imageOffset = {0, 0, 0},
+                        .imageExtent = {hw, hh, 1},
+                    });
+                }
+                scheduler.EndRendering();
+                runtime.DownloadImage(&image, hbuf.buffer, hc);
+                scheduler.Finish();
+                hbuf.Invalidate();
+                CountProbe(false);
+                for (u32 l = 0; l < nl; ++l) {
+                    layer_hash[l] = XXH3_64bits(static_cast<const u8*>(hbuf.mapped) + l * hsz, hsz);
+                }
+                ProbeResult r;
+                r.layer_hash = layer_hash;
+                StoreProbe(key, r);
+                static std::mutex hl_mtx;
+                static std::unordered_set<u64> hl_seen;
+                std::scoped_lock lk{hl_mtx};
+                if (hl_seen.size() < 4096 &&
+                    hl_seen.insert(ai.guest_address ^ layer_hash[0] ^ (layer_hash[1] << 1))
+                        .second) {
+                    LOG_INFO(Render,
+                             "ARRAYHASH @ {:#x} {}x{} layers {} L0 {:016x} L1 {:016x} L2 {:016x} "
+                             "L3 {:016x}",
+                             ai.guest_address, aw, ah, u32(ai.resources.layers), layer_hash[0],
+                             layer_hash[1], layer_hash[2], layer_hash[3]);
+                }
+                return layer_hash;
+            };
+            static const std::unordered_set<u64> blank_hashes = [] {
+                // Coyotes chest kachina (array L0) and shoulder patches (array L1/L2).
+                std::unordered_set<u64> s{0xba10aa88955cd737ULL, 0xe69f43c5d25dcaebULL};
+                std::ifstream in(Common::FS::GetUserPath(Common::FS::PathType::UserDir) /
+                                 "array_blank_hashes.txt");
+                std::string line;
+                while (std::getline(in, line)) {
+                    const u64 h = std::strtoull(line.c_str(), nullptr, 16);
+                    if (h != 0)
+                        s.insert(h);
+                }
+                return s;
+            }();
+            for (const auto& rule : rules) {
+                if (!BlankRuleMatches(rule, aw, ah, afmt))
+                    continue;
+                if (rule.index >= 0) {
                     static std::mutex ord_mtx;
                     static std::unordered_map<u64, u32> ord_by_addr;
-                    const u32 want = u32(std::strtoul(item.substr(c3 + 1).c_str(), nullptr, 10));
                     u32 got;
                     {
                         std::scoped_lock lk{ord_mtx};
                         auto [oit, ins] = ord_by_addr.try_emplace(ai.guest_address, u32(ord_by_addr.size()));
                         got = oit->second;
                     }
-                    if (got != want) continue;
+                    if (got != u32(rule.index))
+                        continue;
                 }
-                const auto abx = vk::blockExtent(ai.pixel_format)[0];
-                const auto aby = vk::blockExtent(ai.pixel_format)[1];
+                const auto& hashes = rule.by_hash ? layer_hashes() : layer_hash;
                 const u32 abw = Common::DivCeil(aw, u32(abx));
                 const u32 abh = Common::DivCeil(ah, u32(aby));
-                const u32 absz = vk::blockSize(ai.pixel_format);
                 const u64 zsize = u64(abw) * abh * absz;
-                const auto zbuf = runtime.GetStagingPool().Request(zsize, MemoryType::HostUncached, 16, false);
-                std::memset(zbuf.mapped, 0, zsize);
-                zbuf.buffer->Flush(zbuf.offset, zsize);
                 std::vector<vk::BufferImageCopy> zc;
-                const u32 lv = u32(ai.resources.levels);
-                u64 layer_hash[4]{};
-                {
-                    const u32 hm = std::min<u32>(2, lv - 1);
-                    const u32 hw = std::max(aw >> hm, 1u);
-                    const u32 hh = std::max(ah >> hm, 1u);
-                    const u64 hsz = u64(Common::DivCeil(hw, u32(abx))) * Common::DivCeil(hh, u32(aby)) * absz;
-                    const u32 nl = std::min<u32>(ai.resources.layers, 4);
-                    const auto hbuf = runtime.GetStagingPool().Request(hsz * nl, MemoryType::HostCached, 16, false);
-                    std::vector<vk::BufferImageCopy> hc;
-                    for (u32 l = 0; l < nl; ++l) {
-                        hc.push_back({
-                            .bufferOffset = hbuf.offset + l * hsz,
-                            .bufferRowLength = 0,
-                            .bufferImageHeight = 0,
-                            .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
-                                                 .mipLevel = hm,
-                                                 .baseArrayLayer = l,
-                                                 .layerCount = 1},
-                            .imageOffset = {0, 0, 0},
-                            .imageExtent = {hw, hh, 1},
-                        });
-                    }
-                    scheduler.EndRendering();
-                    runtime.DownloadImage(&image, hbuf.buffer, hc);
-                    scheduler.Finish();
-                    hbuf.Invalidate();
-                    for (u32 l = 0; l < nl; ++l) {
-                        layer_hash[l] = XXH3_64bits(static_cast<const u8*>(hbuf.mapped) + l * hsz, hsz);
-                    }
-                    static std::mutex hl_mtx;
-                    static std::unordered_set<u64> hl_seen;
-                    std::scoped_lock lk{hl_mtx};
-                    if (hl_seen.insert(ai.guest_address ^ layer_hash[0] ^ (layer_hash[1] << 1)).second) {
-                        LOG_INFO(Render, "ARRAYHASH @ {:#x} layers {} L0 {:016x} L1 {:016x} L2 {:016x} L3 {:016x}",
-                                 ai.guest_address, u32(ai.resources.layers), layer_hash[0], layer_hash[1],
-                                 layer_hash[2], layer_hash[3]);
-                    }
-                }
-                static const std::unordered_set<u64> blank_hashes = [] {
-                    // Coyotes chest kachina (array L0) and shoulder patches (array L1/L2).
-                    std::unordered_set<u64> s{0xba10aa88955cd737ULL, 0xe69f43c5d25dcaebULL};
-                    std::ifstream in(Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "array_blank_hashes.txt");
-                    std::string line;
-                    while (std::getline(in, line)) {
-                        const u64 h = std::strtoull(line.c_str(), nullptr, 16);
-                        if (h != 0) s.insert(h);
-                    }
-                    return s;
-                }();
                 for (u32 layer = 0; layer < std::min<u32>(ai.resources.layers, 64); ++layer) {
-                    if (!((mask >> layer) & 1)) continue;
-                    if (by_hash && (layer >= 4 || blank_hashes.count(layer_hash[layer]) == 0)) continue;
+                    if (!((rule.mask >> layer) & 1))
+                        continue;
+                    if (rule.by_hash && (layer >= 4 || blank_hashes.count(hashes[layer]) == 0))
+                        continue;
                     for (u32 m = 0; m < lv; ++m) {
-                        const u32 mw = std::max(aw >> m, 1u);
-                        const u32 mh = std::max(ah >> m, 1u);
                         zc.push_back({
-                            .bufferOffset = zbuf.offset,
+                            .bufferOffset = 0,
                             .bufferRowLength = 0,
                             .bufferImageHeight = 0,
                             .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -1245,16 +1413,26 @@ void TextureCache::ApplyTextureOverride(Image& image) {
                                                  .baseArrayLayer = layer,
                                                  .layerCount = 1},
                             .imageOffset = {0, 0, 0},
-                            .imageExtent = {mw, mh, 1},
+                            .imageExtent = {std::max(aw >> m, 1u), std::max(ah >> m, 1u), 1},
                         });
                     }
                 }
                 if (!zc.empty()) {
+                    const auto zbuf = runtime.GetStagingPool().Request(
+                        zsize, MemoryType::HostUncached, 16, false);
+                    std::memset(zbuf.mapped, 0, zsize);
+                    zbuf.buffer->Flush(zbuf.offset, zsize);
+                    for (auto& c : zc) {
+                        c.bufferOffset = zbuf.offset;
+                    }
                     scheduler.EndRendering();
                     runtime.UploadImage(&image, zbuf.buffer, zc);
-                    LOG_INFO(Render, "ARRAYBLANK {}x{} {} mask {:x} @ {:#x} ({} copies)", aw, ah, afmt, mask,
-                             ai.guest_address, zc.size());
+                    LOG_INFO(Render, "ARRAYBLANK {}x{} {} mask {:x} @ {:#x} ({} copies)", aw, ah,
+                             afmt, rule.mask, ai.guest_address, zc.size());
                 }
+            }
+            if (arr_log && !have_hashes) {
+                layer_hashes();
             }
         }
     }
@@ -1285,25 +1463,35 @@ void TextureCache::ApplyTextureOverride(Image& image) {
     const u32 bsize = vk::blockSize(info.pixel_format);
     const u32 mip0_size = blocks_w * blocks_h * bsize;
 
-    const auto download = runtime.GetStagingPool().Request(mip0_size, MemoryType::HostCached, 16, false);
-    const vk::BufferImageCopy dl = {
-        .bufferOffset = download.offset,
-        .bufferRowLength = 0,
-        .bufferImageHeight = 0,
-        .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
-                             .mipLevel = 0,
-                             .baseArrayLayer = 0,
-                             .layerCount = 1},
-        .imageOffset = {0, 0, 0},
-        .imageExtent = {w, h, 1},
-    };
-    scheduler.EndRendering();
-    runtime.DownloadImage(&image, download.buffer, std::span{&dl, 1});
-    scheduler.Finish();
-    download.Invalidate();
-
-    const u8* data = reinterpret_cast<const u8*>(download.mapped);
-    const u64 hash = XXH3_64bits(data, mip0_size);
+    u64 hash = 0;
+    ProbeResult known;
+    if (FindProbe(key, known)) {
+        CountProbe(true);
+        hash = known.content_hash;
+    } else {
+        const auto download =
+            runtime.GetStagingPool().Request(mip0_size, MemoryType::HostCached, 16, false);
+        const vk::BufferImageCopy dl = {
+            .bufferOffset = download.offset,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                                 .mipLevel = 0,
+                                 .baseArrayLayer = 0,
+                                 .layerCount = 1},
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {w, h, 1},
+        };
+        scheduler.EndRendering();
+        runtime.DownloadImage(&image, download.buffer, std::span{&dl, 1});
+        scheduler.Finish();
+        download.Invalidate();
+        CountProbe(false);
+        hash = XXH3_64bits(reinterpret_cast<const u8*>(download.mapped), mip0_size);
+        ProbeResult r;
+        r.content_hash = hash;
+        StoreProbe(key, r);
+    }
     image.content_hash = hash ? hash : 1ULL;
 
     const bool is_ui_cand = (w <= 512 && h <= 512 && w >= 32 && h >= 32 && (w == h || (w == 256 && h == 512) || (w == 512 && h == 256)));
@@ -2552,6 +2740,7 @@ void TextureCache::RefreshImage(Image& image) {
 
     scheduler.EndRendering();
 
+    const u64 guest_key = MayProbeImage(image) ? GuestContentKey(image) : 0;
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
@@ -2563,7 +2752,7 @@ void TextureCache::RefreshImage(Image& image) {
     Diag::C::tc_refresh_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
     runtime.UploadImage(&image, buffer, image_copies);
     ApplyPortraitOverride(image);
-    ApplyTextureOverride(image);
+    ApplyTextureOverride(image, guest_key);
     DumpImageToDisk(image);
 }
 

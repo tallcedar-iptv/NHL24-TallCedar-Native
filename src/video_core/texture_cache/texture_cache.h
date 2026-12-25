@@ -391,7 +391,9 @@ private:
     void DownloadImageMemoryUpstream(ImageId image_id, bool sync);
     void DumpImageToDisk(Image& image);
     void ApplyPortraitOverride(Image& image);
-    void ApplyTextureOverride(Image& image);
+    void ApplyTextureOverride(Image& image, u64 guest_key = 0);
+    bool MayProbeImage(const Image& image) const;
+    u64 GuestContentKey(const Image& image);
     void InstallPortrait(Image& image, u32 player_id);
     void RefreshPortraitOnBind(Image& image);
 
