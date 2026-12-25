@@ -38,13 +38,14 @@ namespace Storage {
 void ProcessIO(const std::stop_token& stoken) {
     Common::SetCurrentThreadName("shadPS4:PipelineCacheIO");
 
-    while (!stoken.stop_requested()) {
+    // Writes queued before Close() still go to disk: the loop only ends once the queue is empty.
+    for (;;) {
         {
             std::unique_lock lk{submit_mutex};
             Common::CondvarWait(request_cv, lk, stoken, [&] { return num_requests != 0; });
         }
 
-        if (stoken.stop_requested()) {
+        if (stoken.stop_requested() && num_requests == 0) {
             break;
         }
 
