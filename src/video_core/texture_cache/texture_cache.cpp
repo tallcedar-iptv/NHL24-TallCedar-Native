@@ -2824,7 +2824,8 @@ void TextureCache::GarbageCollectImages() {
         }
         MarkDirtyIfEdgesModified(image);
         const bool download = image.SafeToDownload();
-        if (download && (!pressured || !image.CanBeDownloaded())) {
+        if (download &&
+            (!pressured || !image.CanBeDownloaded(VramReclaim::Enabled(VramReclaim::Stuck)))) {
             return false;
         }
         if (download && !CanReclaimImage(image)) {
