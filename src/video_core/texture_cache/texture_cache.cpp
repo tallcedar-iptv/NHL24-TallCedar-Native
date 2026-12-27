@@ -2777,8 +2777,14 @@ void TextureCache::RefreshImage(Image& image) {
         });
     }
 
-    if (image_copies.empty()) {
+    {
+        // Before the guest memory is read, not after: the game can write to a tracked texture while it
+        // is copied. That marks it dirty again, and clearing the mark afterwards would lose the write
+        // and leave a half loaded texture on screen.
+        std::scoped_lock lk{image.mutex};
         image.flags &= ~ImageFlagBits::Dirty;
+    }
+    if (image_copies.empty()) {
         return;
     }
 
