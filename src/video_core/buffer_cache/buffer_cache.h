@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <deque>
+#include <span>
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
@@ -99,8 +100,10 @@ public:
                                                              bool is_written,
                                                              bool is_texel_buffer = false);
 
-    /// Attempts to obtain a buffer without modifying the cache contents.
-    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
+    /// Attempts to obtain a buffer without modifying the cache contents. Ranges in zero_ranges
+    /// read as zero unless the memory is GPU-modified.
+    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(
+        VAddr device_addr, u32 size, std::span<const std::pair<VAddr, VAddr>> zero_ranges = {});
 
     /// Return true when a region is modified from the CPU
     [[nodiscard]] bool IsRegionCpuModified(VAddr addr, size_t size);
