@@ -155,7 +155,9 @@ void GameController::SetTouchpadState(int touch_index, bool touch_down, float x,
 void GameController::ConnectController(SDL_Gamepad* pad) {
     std::lock_guard lock{m_state_mutex};
     m_sdl_gamepad = pad;
-    if (override_colour) {
+    if (m_follows_battery) {
+        UpdateBatteryLight(true);
+    } else if (override_colour) {
         SetLightBarRGB({});
     }
     m_states_queue.Clear();
@@ -216,6 +218,19 @@ void GameController::PushStateLocked(u64 timestamp) {
 }
 
 void GameController::SetLightBarRGB(u8 const r, u8 const g, u8 const b) {
+    if (m_follows_battery) {
+        std::lock_guard lock{m_battery_mutex};
+        if (m_battery_colours) {
+            if (!override_colour) {
+                colour = {r, g, b}; // what the game reads back, and the light once this is off
+            }
+            if (m_sdl_gamepad != nullptr) {
+                SDL_SetGamepadLED(m_sdl_gamepad, m_battery_light.r, m_battery_light.g,
+                                  m_battery_light.b);
+            }
+            return;
+        }
+    }
     if (override_colour.has_value()) {
         if (m_sdl_gamepad) {
             SDL_SetGamepadLED(m_sdl_gamepad, override_colour->r, override_colour->g,
@@ -238,13 +253,72 @@ Colour GameController::GetLightBarRGB() {
 }
 
 void GameController::PollLightColour() {
+    if (m_follows_battery) {
+        return;
+    }
     if (m_sdl_gamepad != nullptr) {
         SDL_SetGamepadLED(m_sdl_gamepad, colour.r, colour.g, colour.b);
     }
 }
 
+void GameController::SetBatteryColours(const std::optional<BatteryColours>& colours) {
+    {
+        std::lock_guard lock{m_battery_mutex};
+        const bool was_on = m_battery_colours.has_value();
+        m_battery_colours = colours;
+        m_follows_battery = colours.has_value();
+        if (!colours) {
+            // Give the light back. Black means that no colour was ever set.
+            const Colour previous = override_colour.value_or(colour);
+            if (was_on && m_sdl_gamepad != nullptr && previous != Colour{}) {
+                SDL_SetGamepadLED(m_sdl_gamepad, previous.r, previous.g, previous.b);
+            }
+            return;
+        }
+        m_battery_light = colours->on_battery;
+    }
+    UpdateBatteryLight(true);
+}
+
+void GameController::PollBattery() {
+    static constexpr u64 IntervalMs = 10'000;
+    if (!m_follows_battery) {
+        return;
+    }
+    const u64 now = SDL_GetTicks();
+    if (now < m_battery_read_ms + IntervalMs) {
+        return;
+    }
+    m_battery_read_ms = now;
+    // Gamepads are opened and closed on the main thread, so the handle is only safe to use there.
+    SDL_RunOnMainThread(
+        [](void* userdata) { static_cast<GameController*>(userdata)->UpdateBatteryLight(false); },
+        this, false);
+}
+
+void GameController::UpdateBatteryLight(bool force) {
+    std::lock_guard lock{m_battery_mutex};
+    if (!m_battery_colours || m_sdl_gamepad == nullptr) {
+        return;
+    }
+    m_battery_read_ms = SDL_GetTicks();
+    int percent = -1;
+    const SDL_PowerState state = SDL_GetGamepadPowerInfo(m_sdl_gamepad, &percent);
+    Colour light = m_battery_colours->on_battery;
+    if (state == SDL_POWERSTATE_CHARGING || state == SDL_POWERSTATE_CHARGED) {
+        light = m_battery_colours->charging;
+    } else if (state == SDL_POWERSTATE_ON_BATTERY && percent >= 0 && percent <= 20) {
+        light = m_battery_colours->low;
+    }
+    if (force || light != m_battery_light) {
+        m_battery_light = light;
+        SDL_SetGamepadLED(m_sdl_gamepad, light.r, light.g, light.b);
+    }
+}
+
 void GameControllers::ResetLightbarColors() {
     for (auto& c : controllers) {
+        c->SetBatteryColours(std::nullopt);
         auto const* u = UserManagement.GetUserByID(c->user_id);
         if (!u || !c->m_sdl_gamepad) {
             continue;

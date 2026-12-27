@@ -380,6 +380,8 @@ void ParseInputConfig(const std::string game_id = "") {
     lefttrigger_deadzone = default_deadzone;
     righttrigger_deadzone = default_deadzone;
 
+    std::array<std::optional<BatteryColours>, 4> battery_colours{};
+
     int lineCount = 0;
 
     std::ifstream config_stream(config_file);
@@ -553,6 +555,36 @@ void ParseInputConfig(const std::string game_id = "") {
             LOG_DEBUG(Input, "Parsed color settings: {} {} - {} {} {}",
                       enable == "true" ? "override" : "no override", output_gamepad_id, *r, *b, *g);
             return;
+        } else if (output_string == "battery_controller_color") {
+            // true|false, then r, g, b on battery, r, g, b low, r, g, b charging or full
+            std::stringstream ss(input_string);
+            std::string enable, value;
+            std::getline(ss, enable, ',');
+            std::vector<u8> v;
+            bool valid = enable == "true" || enable == "false";
+            while (std::getline(ss, value, ',')) {
+                const int number = parseInt(value).value_or(-1);
+                valid = valid && number >= 0 && number <= 255;
+                v.push_back(static_cast<u8>(number));
+            }
+            if (!valid || v.size() != 9 || output_gamepad_id == 0 ||
+                output_gamepad_id < -1 || output_gamepad_id > 4) {
+                LOG_WARNING(Input, "Invalid battery colors at line {}: \"{}\", skipping line.",
+                            lineCount, line);
+                return;
+            }
+            std::optional<BatteryColours> colours;
+            if (enable == "true") {
+                colours = BatteryColours{
+                    {v[0], v[1], v[2]}, {v[3], v[4], v[5]}, {v[6], v[7], v[8]}};
+            }
+            // Every controller, unless the line names one.
+            if (output_gamepad_id == -1) {
+                battery_colours.fill(colours);
+            } else {
+                battery_colours[output_gamepad_id - 1] = colours;
+            }
+            return;
         }
 
         // normal cases
@@ -612,6 +644,9 @@ void ParseInputConfig(const std::string game_id = "") {
         ProcessLine();
     }
     config_stream.close();
+    for (size_t i = 0; i < battery_colours.size(); i++) {
+        ControllerOutput::controllers[i]->SetBatteryColours(battery_colours[i]);
+    }
     std::sort(connections.begin(), connections.end());
     for (auto& c : connections) {
         LOG_DEBUG(Input, "Binding: {} : {}", c.output->ToString(), c.binding.ToString());

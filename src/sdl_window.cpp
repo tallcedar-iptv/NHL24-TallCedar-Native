@@ -101,6 +101,7 @@ static Uint32 SDLCALL PollControllers(void* userdata, SDL_TimerID timer_id, Uint
     auto* controllers = reinterpret_cast<Input::GameControllers*>(userdata);
     for (size_t i = 0; i < 4; ++i) {
         (*controllers)[i]->PollState();
+        (*controllers)[i]->PollBattery();
     }
     return interval;
 }

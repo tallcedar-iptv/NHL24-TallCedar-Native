@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -39,6 +40,15 @@ struct TouchpadEntry {
 
 struct Colour {
     u8 r, g, b;
+
+    bool operator==(const Colour&) const = default;
+};
+
+/// Light colours that show the battery of the controller (battery_controller_color).
+struct BatteryColours {
+    Colour on_battery;
+    Colour low;      // 20 percent or less
+    Colour charging; // or full
 };
 static constexpr Input::Colour g_user_colours[4]{
     {0, 0, 255},   // blue
@@ -105,6 +115,11 @@ public:
     void SetLightBarRGB(Colour const c);
     Colour GetLightBarRGB();
     void PollLightColour();
+    /// Makes the light follow the battery, or not when empty. While it does, neither the game nor
+    /// the override colour changes the light.
+    void SetBatteryColours(const std::optional<BatteryColours>& colours);
+    /// Called on every pad poll; has the main thread read the battery every 10 seconds.
+    void PollBattery();
     bool SetVibration(u8 smallMotor, u8 largeMotor);
     void SetTouchpadState(int touchIndex, bool touchDown, float x, float y);
 
@@ -116,12 +131,22 @@ private:
     // m_state_mutex must be held by the caller.
     void PushStateLocked(u64 timestamp = 0);
     void UpdateOrientationLocked(u64 timestamp);
+    // Reads the battery and sets the light if its colour changed, or in any case with `force`.
+    void UpdateBatteryLight(bool force);
 
     u8 m_next_touch_id{1};
     u64 m_touch_down_timestamp{};
     u64 m_last_orientation_update{};
-    Colour colour;
+    Colour colour{};
     std::optional<Colour> override_colour{};
+
+    // Guards m_battery_colours and m_battery_light. m_state_mutex may be held when it is taken, not
+    // the other way round.
+    std::mutex m_battery_mutex;
+    std::optional<BatteryColours> m_battery_colours{};
+    Colour m_battery_light{};
+    std::atomic<bool> m_follows_battery{false}; // m_battery_colours is set
+    std::atomic<u64> m_battery_read_ms{};
 
     State m_state;
 
