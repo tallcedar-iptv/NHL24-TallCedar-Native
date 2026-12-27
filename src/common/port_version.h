@@ -8,6 +8,6 @@
 // Must stay numeric X.Y.Z[a-z]* (CMakeLists.txt regex parses this line for the version resource).
 #define NHLPORT_VERSION_MAJOR 1
 #define NHLPORT_VERSION_MINOR 1
-#define NHLPORT_VERSION_PATCH 3
-#define NHLPORT_VERSION "1.1.3"
+#define NHLPORT_VERSION_PATCH 4
+#define NHLPORT_VERSION "1.1.4"
 #define NHLPORT_TITLE "NHL24 PC v" NHLPORT_VERSION
