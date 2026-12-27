@@ -9,6 +9,7 @@
 #include <limits>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <xxhash.h>
 #include "common/diag_log.h"
@@ -2457,7 +2458,12 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
          (info.size.height << 4) ^ (static_cast<u32>(info.pixel_format) << 2)) %
         exact_matches.size();
     ExactMatch& match = exact_matches[match_slot];
-    const bool match_valid = match.generation == image_set_generation &&
+    // Only the GPU thread uses the table: registering a video out surface looks images up from a
+    // guest thread.
+    const bool on_gpu_thread =
+        std::this_thread::get_id() == liverpool->GetGpuCommandProcessorThread();
+    const u64 generation = image_set_generation.load(std::memory_order_acquire);
+    const bool match_valid = on_gpu_thread && match.generation == generation &&
                              match.guest_address == info.guest_address &&
                              match.guest_size == info.guest_size && match.size == info.size &&
                              match.pixel_format == info.pixel_format && match.type == info.type &&
@@ -2515,7 +2521,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         image_id = cache_id;
         ++num_exact;
     }
-    if (num_exact == 1) {
+    if (on_gpu_thread && num_exact == 1) {
         match = {
             .guest_address = info.guest_address,
             .guest_size = info.guest_size,
@@ -2523,7 +2529,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             .pixel_format = info.pixel_format,
             .type = info.type,
             .exact_fmt = exact_fmt,
-            .generation = image_set_generation,
+            .generation = generation,
             .image_id = image_id,
         };
     }

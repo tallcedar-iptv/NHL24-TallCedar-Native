@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <vector>
 #include <absl/container/flat_hash_map.h>
@@ -466,7 +467,7 @@ private:
     PageTable page_table;
     Common::SlotVector<Image> slot_images;
     /// Images registered or unregistered so far; a lookup result is reused only while it holds.
-    u64 image_set_generation{1};
+    std::atomic<u64> image_set_generation{1};
     struct ExactMatch {
         VAddr guest_address{};
         u64 guest_size{};
