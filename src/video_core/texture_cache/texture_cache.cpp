@@ -1310,15 +1310,15 @@ bool TextureCache::MayProbeImage(const Image& image) const {
 u64 TextureCache::GuestContentKey(const Image& image) {
     const auto& info = image.info;
     if (info.guest_size == 0 ||
-        buffer_cache.IsRegionGpuModified(info.guest_address, info.guest_size) ||
-        !Core::Memory::Instance()->IsValidMapping(info.guest_address, info.guest_size)) {
+        buffer_cache.IsRegionGpuModified(info.guest_address, info.guest_size)) {
         return 0;
     }
     const u64 seed = HashCombine(
         HashCombine(u64(info.size.width) << 32 | info.size.height, u64(info.pixel_format)),
         u64(info.resources.layers) << 32 | info.resources.levels);
-    const u64 key =
-        XXH3_64bits_withSeed(std::bit_cast<const u8*>(info.guest_address), info.guest_size, seed);
+    // Streamed textures can have mips whose memory is not mapped. Hash the same sparse view that
+    // ObtainBufferForImage uploads instead of reading guest addresses directly.
+    const u64 key = HashCombine(seed, HashBackingMemory(info.guest_address, info.guest_size));
     return key ? key : 1;
 }
 
@@ -1749,8 +1749,7 @@ void TextureCache::DebugDumpLayers(Image& image) {
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
     if (image.hash == 0) {
         // Initialize hash
-        const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
-        image.hash = XXH3_64bits(addr, image.info.guest_size);
+        image.hash = HashBackingMemory(image.info.guest_address, image.info.guest_size);
     }
     image.flags |= ImageFlagBits::MaybeCpuDirty;
     UntrackImage(image_id);
@@ -2719,14 +2718,13 @@ void TextureCache::RefreshImage(Image& image) {
         // The image size should be less than page size to be considered MaybeCpuDirty
         // So this calculation should be very uncommon and reasonably fast
         // For now we'll just check up to 64 first pixels
-        const auto addr = std::bit_cast<u8*>(image.info.guest_address);
         const u32 w = std::min(image.info.size.width, u32(8));
         const u32 h = std::min(image.info.size.height, u32(8));
 
         const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
         const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
         const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = XXH3_64bits(addr, size);
+        const u64 hash = HashBackingMemory(image.info.guest_address, size);
         if (image.hash == hash) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
