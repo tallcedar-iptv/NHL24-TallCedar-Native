@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
+#include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 #include <codecvt>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 #include <pugixml.hpp>
 #include "common/elf_info.h"
@@ -239,6 +244,140 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
         }
     } else {
         LOG_ERROR(Loader, "Could not parse patch XML: {}", result.description());
+    }
+}
+
+// Reads a whole string as one hex number; no sign, space or other character is accepted.
+static std::optional<u64> ParseHex(std::string_view text) {
+    u64 value = 0;
+    const char* const end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, value, 16);
+    if (text.empty() || ec != std::errc{} || ptr != end) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+static std::optional<std::vector<u8>> ParseHexBytes(std::string_view text) {
+    if (text.empty() || text.size() % 2 != 0) {
+        return std::nullopt;
+    }
+    std::vector<u8> bytes;
+    bytes.reserve(text.size() / 2);
+    for (size_t i = 0; i < text.size(); i += 2) {
+        const auto byte = ParseHex(text.substr(i, 2));
+        if (!byte) {
+            return std::nullopt;
+        }
+        bytes.push_back(static_cast<u8>(*byte));
+    }
+    return bytes;
+}
+
+// Applies the patch file the Overtime app writes (nhl24.overtime.xml). It has the layout of
+// nhl24.xml, but a program makes it for one exact eboot, so it is read strictly: only Type="bytes"
+// lines, and Expect="<hex>" on a line (optional) is what must be at the address before anything is
+// written. An entry is applied whole or not at all.
+static void ApplyOvertimePatches(const std::filesystem::path& path) {
+    constexpr u64 AddressBase = 0x400000;
+
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        return;
+    }
+
+    pugi::xml_document doc;
+    const pugi::xml_parse_result result = doc.load_file(path.c_str());
+    if (!result) {
+        LOG_ERROR(Loader, "Overtime patches: nhl24.overtime.xml could not be read ({}), ignored",
+                  result.description());
+        return;
+    }
+
+    // The image has unmapped gaps between its segments, so an address inside it is not enough.
+    std::vector<std::pair<VAddr, u64>> ranges;
+    Core::Memory::Instance()->ForEachReadableRange(
+        [&](VAddr base, u64 size) { ranges.emplace_back(base, size); });
+    const auto is_in_image = [&](u64 offset, u64 size) {
+        if (offset > g_eboot_image_size || size > g_eboot_image_size - offset) {
+            return false;
+        }
+        const VAddr address = g_eboot_address + offset;
+        return std::ranges::any_of(ranges, [&](const auto& range) {
+            return address >= range.first && address + size <= range.first + range.second;
+        });
+    };
+
+    struct Write {
+        u64 offset;
+        std::vector<u8> value;
+    };
+    const std::string_view app_version =
+        Common::Singleton<PSF>::Instance()->GetString("APP_VER").value_or("Unknown version");
+
+    // Fills `writes` and returns an empty string, or returns why the entry cannot be applied.
+    const auto check_entry = [&](const pugi::xml_node& entry,
+                                 std::vector<Write>& writes) -> std::string {
+        const std::string_view entry_version = entry.attribute("AppVer").value();
+        const std::string_view entry_elf = entry.attribute("AppElf").value();
+        if (entry_version != app_version) {
+            return fmt::format("it is for game version {}, not {}", entry_version, app_version);
+        }
+        if (entry_elf != g_eboot_name) {
+            return fmt::format("it is for {}, not {}", entry_elf, g_eboot_name);
+        }
+        for (const pugi::xml_node& line : entry.child("PatchList").children()) {
+            const std::string_view address_text = line.attribute("Address").value();
+            if (std::string_view{line.name()} != "Line" ||
+                std::string_view{line.attribute("Type").value()} != "bytes") {
+                return fmt::format("the line at \"{}\" is not a Line of Type bytes", address_text);
+            }
+            std::string_view digits = address_text;
+            if (digits.starts_with("0x") || digits.starts_with("0X")) {
+                digits.remove_prefix(2);
+            }
+            const auto address = ParseHex(digits);
+            auto value = ParseHexBytes(line.attribute("Value").value());
+            if (!address || !value) {
+                return fmt::format("the address or value of the line at \"{}\" is not hex",
+                                   address_text);
+            }
+            if (*address < AddressBase || !is_in_image(*address - AddressBase, value->size())) {
+                return fmt::format("{} is outside the loaded game", address_text);
+            }
+            const u64 offset = *address - AddressBase;
+            if (const pugi::xml_attribute expect_text = line.attribute("Expect")) {
+                const auto expect = ParseHexBytes(expect_text.value());
+                if (!expect) {
+                    return fmt::format("Expect of the line at \"{}\" is not hex", address_text);
+                }
+                if (!is_in_image(offset, expect->size()) ||
+                    std::memcmp(reinterpret_cast<const void*>(g_eboot_address + offset),
+                                expect->data(), expect->size()) != 0) {
+                    return fmt::format("the bytes at {} are not the expected ones", address_text);
+                }
+            }
+            writes.push_back({offset, std::move(*value)});
+        }
+        return writes.empty() ? "it has no lines" : "";
+    };
+
+    for (const pugi::xml_node& entry : doc.child("Patch").children("Metadata")) {
+        if (std::string_view{entry.attribute("isEnabled").value()} != "true") {
+            continue;
+        }
+        const std::string_view name = entry.attribute("Name").value();
+        std::vector<Write> writes;
+        const std::string problem = check_entry(entry, writes);
+        if (!problem.empty()) {
+            LOG_ERROR(Loader, "Overtime patch skipped: {}: {}", name, problem);
+            continue;
+        }
+        for (const Write& write : writes) {
+            std::memcpy(reinterpret_cast<void*>(g_eboot_address + write.offset),
+                        write.value.data(), write.value.size());
+        }
+        LOG_INFO(Loader, "Overtime patch applied: {}: {} lines", name, writes.size());
     }
 }
 
@@ -622,6 +761,7 @@ void OnGameLoaded() {
         }
     }
     ApplyPendingPatches();
+    ApplyOvertimePatches(patch_dir / "nhl24.overtime.xml");
     InstallUtahBrandingHook();
     ScanAndPatchUtahUniforms();
     StartUtahUniformMonitor();
