@@ -248,7 +248,9 @@ void TextureCache::DownloadImageMemoryUpstream(ImageId image_id, bool sync) {
                 download.Invalidate();
                 Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(device_addr),
                                                           download.mapped, download_size);
-                runtime.GetStagingPool().FreeDeferred(download);
+                // This runs on the priority thread; the staging pool belongs to the GPU thread.
+                scheduler.DeferOperation(
+                    [this, download] { runtime.GetStagingPool().FreeDeferred(download); });
             });
     }
 }
