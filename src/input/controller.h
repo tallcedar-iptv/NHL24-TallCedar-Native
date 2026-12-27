@@ -133,6 +133,7 @@ private:
     void UpdateOrientationLocked(u64 timestamp);
     // Reads the battery and sets the light if its colour changed, or in any case with `force`.
     void UpdateBatteryLight(bool force);
+    void RefreshLight();
 
     u8 m_next_touch_id{1};
     u64 m_touch_down_timestamp{};

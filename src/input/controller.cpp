@@ -281,10 +281,8 @@ void GameController::SetBatteryColours(const std::optional<BatteryColours>& colo
 }
 
 void GameController::PollBattery() {
-    static constexpr u64 IntervalMs = 10'000;
-    if (!m_follows_battery) {
-        return;
-    }
+    // Longer than the 5 s in which SDL drops a colour it has just sent.
+    static constexpr u64 IntervalMs = 6'000;
     const u64 now = SDL_GetTicks();
     if (now < m_battery_read_ms + IntervalMs) {
         return;
@@ -292,8 +290,19 @@ void GameController::PollBattery() {
     m_battery_read_ms = now;
     // Gamepads are opened and closed on the main thread, so the handle is only safe to use there.
     SDL_RunOnMainThread(
-        [](void* userdata) { static_cast<GameController*>(userdata)->UpdateBatteryLight(false); },
+        [](void* userdata) { static_cast<GameController*>(userdata)->RefreshLight(); },
         this, false);
+}
+
+void GameController::RefreshLight() {
+    // A controller that was switched off and on again falls back to its own colour a moment after it
+    // connects, so the chosen colour is sent again and not only when it changes.
+    if (m_follows_battery) {
+        UpdateBatteryLight(true);
+    } else if (override_colour && m_sdl_gamepad != nullptr) {
+        SDL_SetGamepadLED(m_sdl_gamepad, override_colour->r, override_colour->g,
+                          override_colour->b);
+    }
 }
 
 void GameController::UpdateBatteryLight(bool force) {
