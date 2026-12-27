@@ -18,6 +18,7 @@
 
 #include "common/assert.h"
 #include "common/thread.h"
+#include "video_core/amdgpu/liverpool.h"
 #include "video_core/perf_counters.h"
 #include "common/debug.h"
 #include "common/div_ceil.h"
