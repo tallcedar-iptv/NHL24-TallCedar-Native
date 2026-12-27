@@ -669,6 +669,31 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     return new_arena;
 }
 
+static double MsSince(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+// nhlport: binding memory to the sparse arena is a suspect for the long freezes when a scene
+// changes (the first face-off). Logs each batch that took long, and how: allocating, the call
+// itself, or its completion on the GPU. Completion is seen at the next submission, so that time
+// is an upper bound.
+void BufferCache::ReportSlowBinds() {
+    if (open_binds.empty()) {
+        return;
+    }
+    const u64 done = instance.GetDevice().getSemaphoreCounterValue(memory_semaphore.Handle()).value;
+    while (!open_binds.empty() && open_binds.front().tick <= done) {
+        const auto& b = open_binds.front();
+        const double done_ms = MsSince(b.queued_at);
+        if (b.alloc_ms > 20.0 || b.call_ms > 20.0 || done_ms > 100.0) {
+            Diag::Eventf("arena-bind",
+                         "{:.1f} MB in {} allocations: allocate {:.1f} ms, bind call {:.1f} ms, seen done after {:.1f} ms",
+                         b.bytes / 1048576.0, b.allocations, b.alloc_ms, b.call_ms, done_ms);
+        }
+        open_binds.pop_front();
+    }
+}
+
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
     TouchArena(first_block, last_block);
     u32 resident_blocks{};
@@ -690,7 +715,11 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .allocationSize = resident_blocks << block_shift,
         .memoryTypeIndex = arena_memory_type_index,
     };
+    const auto alloc_start = std::chrono::steady_clock::now();
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+    bind_stats.alloc_ms += MsSince(alloc_start);
+    bind_stats.bytes += alloc_info.allocationSize;
+    ++bind_stats.allocations;
     if (VramReclaim::Enabled(VramReclaim::Arena)) {
         auto& allocation =
             arena_allocations.emplace_back(
@@ -861,6 +890,7 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
 }
 
 void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
+    ReportSlowBinds();
     if (pending_binds.empty()) {
         return;
     }
@@ -905,8 +935,16 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     };
 
     info.AddWait(signal_sema, signal_tick);
+    const auto bind_start = std::chrono::steady_clock::now();
     auto submit_result = instance.GetGraphicsQueue().bindSparse(sparse_info);
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    if (Diag::Enabled() && open_binds.size() < 256) {
+        bind_stats.call_ms = MsSince(bind_start);
+        bind_stats.tick = signal_tick;
+        bind_stats.queued_at = bind_start;
+        open_binds.push_back(bind_stats);
+    }
+    bind_stats = {};
 
     pending_binds.clear();
 }

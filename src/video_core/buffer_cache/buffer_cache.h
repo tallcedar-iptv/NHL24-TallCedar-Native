@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <span>
 #include <boost/container/small_vector.hpp>
@@ -135,6 +136,9 @@ private:
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
+    /// nhlport: logs arena bind batches that took long (diagnostic log only).
+    void ReportSlowBinds();
+
     void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size);
 
     /// nhlport: frees arena memory that has not been used for a while (see vram_reclaim.h).
@@ -176,6 +180,16 @@ private:
     std::deque<Buffer> arenas;
     std::vector<ArenaBinds> pending_binds;
     Vulkan::Semaphore memory_semaphore;
+    struct BindStats {
+        u64 tick{};
+        u64 bytes{};
+        u32 allocations{};
+        double alloc_ms{};
+        double call_ms{};
+        std::chrono::steady_clock::time_point queued_at{};
+    };
+    BindStats bind_stats;             ///< the batch being collected
+    std::deque<BindStats> open_binds; ///< queued, not seen done yet
 
     struct Backing : public Interval {
         vk::DeviceMemory memory;
