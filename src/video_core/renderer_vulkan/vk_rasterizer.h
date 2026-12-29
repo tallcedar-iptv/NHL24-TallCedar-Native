@@ -3,13 +3,16 @@
 
 #pragma once
 
+#include <optional>
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/host_passes/xfb_velocity_pass.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/xfb_capture.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -84,6 +87,9 @@ public:
     u64 Flush();
     void Finish();
     void OnSubmit();
+    /// Closes the transform feedback frame at a guest flip: renders motion vectors for the
+    /// draws captured since the previous flip and swaps the capture buffers.
+    void EndXfbFrame(vk::Extent2D output_extent);
     /// nhlport: runs the memory maintenance of OnSubmit, without its GPU waits, when the game has
     /// not submitted "done" for a while and video memory is nearly full. Returns true when it ran.
     bool MaintainBetweenSubmitDones();
@@ -173,6 +179,9 @@ private:
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;
 
+    std::optional<VideoCore::XfbCapture> xfb_capture;
+    std::optional<HostPasses::XfbVelocityPass> xfb_velocity;
+    vk::Extent2D xfb_output_extent{};
     boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
     boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
 

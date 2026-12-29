@@ -1036,6 +1036,7 @@ if (ARCHITECTURE STREQUAL "x86_64")
 endif()
 
 set(SHADER_RECOMPILER src/shader_recompiler/profile.h
+                      src/shader_recompiler/xfb_layout.h
                       src/shader_recompiler/recompiler.cpp
                       src/shader_recompiler/recompiler.h
                       src/shader_recompiler/resource.h
@@ -1229,6 +1230,10 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/host_passes/frame_gen.h
                src/video_core/renderer_vulkan/host_passes/frame_gen_policy.h
                src/video_core/renderer_vulkan/host_passes/picture.h
+               src/video_core/renderer_vulkan/host_passes/xfb_velocity_pass.cpp
+               src/video_core/renderer_vulkan/host_passes/xfb_velocity_pass.h
+               src/video_core/xfb_capture.cpp
+               src/video_core/xfb_capture.h
                src/video_core/texture_cache/blit_helper.cpp
                src/video_core/texture_cache/blit_helper.h
                src/video_core/texture_cache/host_compatibility.cpp
