@@ -28,6 +28,7 @@
 #include "common/ntapi.h"
 #include "common/path_util.h"
 #include "common/polyfill_thread.h"
+#include "common/process_exit.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
 #include "core/cpu_patches.h" // Windows static guest red-zone protection
@@ -718,7 +719,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     // Load the module with the linker.
     if (linker->LoadModule(guest_eboot_path) == -1) {
         LOG_CRITICAL(Loader, "Failed to load game's eboot.bin: {}", guest_eboot_path);
-        std::quick_exit(0);
+        Common::QuickExit(0);
     }
 
 #ifdef ENABLE_DISCORD_RPC
@@ -749,7 +750,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         window->WaitEvent();
     }
 
-    std::quick_exit(0);
+    Common::QuickExit(0);
 }
 
 void Emulator::Restart(std::filesystem::path eboot_path,
@@ -852,7 +853,7 @@ void Emulator::Restart(std::filesystem::path eboot_path,
 
     if (!success) {
         std::cerr << "Failed to restart game: {}" << GetLastError() << std::endl;
-        std::quick_exit(1);
+        Common::QuickExit(1);
     }
 
     CloseHandle(pi.hProcess);
@@ -873,14 +874,14 @@ void Emulator::Restart(std::filesystem::path eboot_path,
         // Child process - execute the new instance
         execvp(executableName, argv.data());
         std::cerr << "Failed to restart game: execvp failed" << std::endl;
-        std::quick_exit(1);
+        Common::QuickExit(1);
     } else if (pid < 0) {
         std::cerr << "Failed to restart game: fork failed" << std::endl;
-        std::quick_exit(1);
+        Common::QuickExit(1);
     }
 #endif
 
-    std::quick_exit(0);
+    Common::QuickExit(0);
 }
 
 void Emulator::UpdatePlayTime(const std::string_view serial) {

@@ -795,6 +795,8 @@ set(COMMON src/common/logging/classes.cpp
            src/common/arch.h
            src/common/assert.cpp
            src/common/assert.h
+           src/common/process_exit.cpp
+           src/common/process_exit.h
            src/common/bit_field.h
            src/common/bounded_threadsafe_queue.h
            src/common/concepts.h
@@ -1034,6 +1036,7 @@ if (ARCHITECTURE STREQUAL "x86_64")
 endif()
 
 set(SHADER_RECOMPILER src/shader_recompiler/profile.h
+                      src/shader_recompiler/xfb_layout.h
                       src/shader_recompiler/recompiler.cpp
                       src/shader_recompiler/recompiler.h
                       src/shader_recompiler/resource.h
@@ -1223,6 +1226,14 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/host_passes/dlss_pass.h
                src/video_core/renderer_vulkan/host_passes/pp_pass.cpp
                src/video_core/renderer_vulkan/host_passes/pp_pass.h
+               src/video_core/renderer_vulkan/host_passes/frame_gen.cpp
+               src/video_core/renderer_vulkan/host_passes/frame_gen.h
+               src/video_core/renderer_vulkan/host_passes/frame_gen_policy.h
+               src/video_core/renderer_vulkan/host_passes/picture.h
+               src/video_core/renderer_vulkan/host_passes/xfb_velocity_pass.cpp
+               src/video_core/renderer_vulkan/host_passes/xfb_velocity_pass.h
+               src/video_core/xfb_capture.cpp
+               src/video_core/xfb_capture.h
                src/video_core/texture_cache/blit_helper.cpp
                src/video_core/texture_cache/blit_helper.h
                src/video_core/texture_cache/host_compatibility.cpp
@@ -1346,6 +1357,15 @@ add_executable(shadps4
     src/sdl_window.h
     src/sdl_window.cpp
 )
+
+# DLSS frame generation through NVIDIA Streamline (GPU.frame_gen = "dlss"): headers only
+# (externals/streamline, MIT); sl.interposer.dll is loaded with LoadLibrary from beside the exe, so
+# a missing DLL cannot stop the program. Nothing NVIDIA is linked.
+option(OVERTIME_ENABLE_DLSSG "Build DLSS frame generation through Streamline (Windows)" ON)
+if (WIN32 AND MSVC AND OVERTIME_ENABLE_DLSSG)
+    target_include_directories(shadps4 SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/externals/streamline/include)
+    target_compile_definitions(shadps4 PRIVATE OVERTIME_ENABLE_DLSSG=1)
+endif()
 
 create_target_directory_groups(shadps4)
 

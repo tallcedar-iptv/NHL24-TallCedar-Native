@@ -439,6 +439,10 @@ struct GPUSettings {
     Setting<int> rcas_attenuation{250};
     Setting<bool> userfaultfd{false};
     Setting<bool> inline_fetch_shader{false};
+    // DLSS frame generation through Streamline: off by default; frames = generated frames per
+    // rendered frame, 1..3 (2x..4x), clamped to the card.
+    Setting<std::string> frame_gen{"off"};
+    Setting<u32> frame_gen_frames{1};
 
     std::vector<OverrideItem> GetOverrideableFields() const {
         return std::vector<OverrideItem>{
@@ -469,6 +473,8 @@ struct GPUSettings {
             make_override<GPUSettings>("flip_when_ready", &GPUSettings::flip_when_ready),
             make_override<GPUSettings>("userfaultfd", &GPUSettings::userfaultfd),
             make_override<GPUSettings>("inline_fetch_shader", &GPUSettings::inline_fetch_shader),
+            make_override<GPUSettings>("frame_gen", &GPUSettings::frame_gen),
+            make_override<GPUSettings>("frame_gen_frames", &GPUSettings::frame_gen_frames),
         };
     }
 };
@@ -479,7 +485,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GPUSettings, window_width, window_height, int
                                    vblank_frequency, full_screen, full_screen_mode, present_mode,
                                    hdr_allowed, fsr_enabled, dlss_enabled, dlss_quality, dlss_sharpness, stretch_to_fill, rcas_enabled, rcas_attenuation,
                                    userfaultfd, inline_fetch_shader, ignore_flip_rate,
-                                   flip_when_ready)
+                                   flip_when_ready, frame_gen, frame_gen_frames)
 
 // -------------------------------
 // Vulkan settings
@@ -766,6 +772,8 @@ public:
     SETTING_FORWARD_BOOL_READONLY(m_gpu, PatchShaders, patch_shaders)
     SETTING_FORWARD_BOOL(m_gpu, UserfaultfdTracking, userfaultfd)
     SETTING_FORWARD_BOOL_READONLY(m_gpu, InlineFetchShader, inline_fetch_shader)
+    SETTING_FORWARD(m_gpu, FrameGen, frame_gen)
+    SETTING_FORWARD(m_gpu, FrameGenFrames, frame_gen_frames)
 
     u32 GetVblankFrequency() {
         if (m_gpu.vblank_frequency.value < 30) {

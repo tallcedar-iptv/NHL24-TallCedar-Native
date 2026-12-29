@@ -23,6 +23,7 @@
 #include "sdl_window.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
+#include "video_core/renderer_vulkan/host_passes/frame_gen.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -704,6 +705,10 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
 
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
                                VAddr cpu_address) {
+    // The flip is the frame boundary in the guest command stream: every draw before it belongs to
+    // the frame being presented.
+    rasterizer->EndXfbFrame({attribute.attrib.width, attribute.attrib.height});
+
     auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
     const auto image_id = texture_cache.FindImage(desc);
     texture_cache.UpdateImage(image_id);
@@ -730,7 +735,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
 
     draw_scheduler.EndRendering();
-    const auto cmdbuf = draw_scheduler.CommandBuffer();
+    auto cmdbuf = draw_scheduler.CommandBuffer();
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .imageMemoryBarrierCount = 1,
         .pImageMemoryBarriers = &pre_barrier,
@@ -772,6 +777,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         };
         runtime.DownloadImage(&image, &readback.buffer, std::span{&copy_region, 1});
     }
+
+    // DLSS frame generation: this frame's depth and motion vectors, tagged for its present.
+    frame->fg_index = rasterizer->TagFrameGen();
+    // The host passes finish the command buffer when their targets are resized.
+    cmdbuf = draw_scheduler.CommandBuffer();
 
     // Continue with host-side passes that draw the displayed (scaled) frame.
 
@@ -815,6 +825,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 }
 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
+    if (!present_thread) {
+        rasterizer->EndXfbFrame({});
+    }
+
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
 
@@ -902,6 +916,16 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             }
         }
     };
+
+    // DLSS frame generation turns on and off with a swapchain recreate in its present mode. A
+    // repeated or blank frame carries no new frame.
+    const u64 fg_index = is_reusing_frame ? 0 : frame->fg_index;
+    if (HostPasses::FrameGen::BeforePresent(swapchain.GetWidth(), swapchain.GetHeight(),
+                                            fg_index)) {
+        do {
+            swapchain.RecreateForFrameGen();
+        } while (HostPasses::FrameGen::AfterFrameGenRecreate());
+    }
 
     // Recreate the swapchain if the window was resized.
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
@@ -1128,7 +1152,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Present to swapchain.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        if (!swapchain.Present()) {
+        HostPasses::FrameGen::PresentStart();
+        const bool presented = swapchain.Present();
+        HostPasses::FrameGen::PresentEnd();
+        if (!presented) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
@@ -1195,6 +1222,7 @@ Frame* Presenter::GetRenderFrame() {
         RecreateFrame(frame, expected_frame_width, expected_frame_height);
     }
 
+    frame->fg_index = 0;
     return frame;
 }
 

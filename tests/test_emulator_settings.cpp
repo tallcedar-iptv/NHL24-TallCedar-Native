@@ -688,6 +688,15 @@ TEST_F(EmulatorSettingsTest, GetGPUOverrideableFieldsContainsWindowAndFullscreen
     EXPECT_TRUE(has("vblank_frequency"));
 }
 
+TEST_F(EmulatorSettingsTest, FrameGenerationIsOffByDefault) {
+    EXPECT_EQ(EmulatorSettings.GetFrameGen(), "off");
+    EXPECT_EQ(EmulatorSettings.GetFrameGenFrames(), 1u);
+    EmulatorSettings.SetFrameGen("dlss");
+    EmulatorSettings.SetFrameGenFrames(2);
+    EXPECT_EQ(EmulatorSettings.GetFrameGen(), "dlss");
+    EXPECT_EQ(EmulatorSettings.GetFrameGenFrames(), 2u);
+}
+
 TEST_F(EmulatorSettingsTest, GetVulkanOverrideableFieldsContainsGpuId) {
     auto fields = temp_settings->GetVulkanOverrideableFields();
     bool found = std::any_of(fields.begin(), fields.end(),
