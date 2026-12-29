@@ -5,6 +5,7 @@
 #include "common/arch.h"
 #include "common/assert.h"
 #include "common/decoder.h"
+#include "common/process_exit.h"
 #include "common/signal_context.h"
 #include "core/cpu_patches.h" // Windows static guest red-zone protection
 #include "core/libraries/kernel/kernel.h"
@@ -382,7 +383,7 @@ void SignalDispatch::RemoveHandlers() {
 #if defined(_WIN32)
     if (!(RemoveVectoredExceptionHandler(handle))) {
         LOG_CRITICAL(Core, "Failed to remove exception handler.");
-        std::quick_exit(1);
+        Common::QuickExit(1);
     }
 #else
     struct sigaction action{};
@@ -396,7 +397,7 @@ void SignalDispatch::RemoveHandlers() {
           sigaction(SIGUSR1, &action, nullptr) == 0 &&
           sigaction(SIGSLEEP, &action, nullptr) == 0)) {
         LOG_CRITICAL(Core, "Failed to remove signal handlers.");
-        std::quick_exit(1);
+        Common::QuickExit(1);
     }
 #endif
 }

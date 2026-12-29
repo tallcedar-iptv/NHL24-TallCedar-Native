@@ -18,6 +18,7 @@
 #include "common/logging/log.h"
 #include "common/memory_patcher.h"
 #include "common/port_version.h"
+#include "common/process_exit.h"
 #include "common/path_util.h"
 #include "core/debugger.h"
 #include "core/emulator_settings.h"
@@ -46,6 +47,8 @@ static std::filesystem::path PathFromGamePathFile(const std::string& text) {
 }
 
 int main(int argc, char* argv[]) {
+    // First: its exit handlers run last (DLSS frame generation ends the process from there).
+    Common::InstallExitTerminator();
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
