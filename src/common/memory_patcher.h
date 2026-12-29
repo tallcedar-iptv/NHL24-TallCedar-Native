@@ -47,6 +47,6 @@ void AddPatchToQueue(const patchInfo& patchToAdd);
 void PatchMemory(const patchInfo& patch);
 
 static std::vector<int32_t> PatternToByte(const std::string& pattern);
-uintptr_t PatternScan(const std::string& signature);
+uintptr_t PatternScan(const std::string& signature, uint32_t* matches = nullptr);
 
 } // namespace MemoryPatcher
