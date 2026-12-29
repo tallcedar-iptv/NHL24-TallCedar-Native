@@ -883,14 +883,4 @@ u64 TagFrame(vk::CommandBuffer cmdbuf, const TagInputs& inputs) {
 
 } // namespace Vulkan::HostPasses::FrameGen
 
-#else
-
-namespace Vulkan::HostPasses::FrameGen {
-
-bool LoaderActive() {
-    return false;
-}
-
-} // namespace Vulkan::HostPasses::FrameGen
-
 #endif // OVERTIME_ENABLE_DLSSG
