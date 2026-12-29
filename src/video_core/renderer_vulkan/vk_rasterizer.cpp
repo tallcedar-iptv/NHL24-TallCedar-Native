@@ -629,6 +629,66 @@ void Rasterizer::EndXfbFrame(vk::Extent2D output_extent) {
     xfb_output_extent = output_extent;
 }
 
+u64 Rasterizer::TagFrameGen() {
+    if (!HostPasses::FrameGen::Ready()) {
+        return 0;
+    }
+    // A frame without depth and motion is not tagged, but its present still needs its number.
+    const auto outputs = xfb_velocity ? xfb_velocity->FrameOutputs() : std::nullopt;
+    if (!outputs) {
+        return HostPasses::FrameGen::FrameIndex();
+    }
+    scheduler.EndRendering();
+    const vk::CommandBuffer cmdbuf = scheduler.CommandBuffer();
+    // Streamline copies both images at tag time (eOnlyValidNow): after every write to them.
+    const vk::ImageSubresourceRange range{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .levelCount = 1,
+        .layerCount = 1,
+    };
+    const auto all = vk::PipelineStageFlagBits2::eAllCommands;
+    const auto any_access = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+    const std::array barriers = {
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = all,
+            .srcAccessMask = any_access,
+            .dstStageMask = all,
+            .dstAccessMask = any_access,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = outputs->depth,
+            .subresourceRange = range,
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = all,
+            .srcAccessMask = any_access,
+            .dstStageMask = all,
+            .dstAccessMask = any_access,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = outputs->motion,
+            .subresourceRange = range,
+        },
+    };
+    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+        .imageMemoryBarrierCount = static_cast<u32>(barriers.size()),
+        .pImageMemoryBarriers = barriers.data(),
+    });
+    return HostPasses::FrameGen::TagFrame(
+        cmdbuf,
+        {
+            .depth = outputs->depth,
+            .depth_view = outputs->depth_view,
+            .depth_usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                           vk::ImageUsageFlagBits::eTransferSrc,
+            .motion = outputs->motion,
+            .motion_view = outputs->motion_view,
+            .motion_usage = vk::ImageUsageFlagBits::eColorAttachment |
+                            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc,
+            .size = outputs->size,
+        });
+}
+
 // nhlport: texture collection and staging trim count in OnSubmit calls, sized for a game that calls
 // sceGnmSubmitDone every frame. NHL 24 calls it about once every 240 flips, so "idle for 60 ticks"
 // became four minutes and at most 20 images were freed every four seconds. While video memory is

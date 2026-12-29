@@ -90,6 +90,10 @@ public:
     /// Closes the transform feedback frame at a guest flip: renders motion vectors for the
     /// draws captured since the previous flip and swaps the capture buffers.
     void EndXfbFrame(vk::Extent2D output_extent);
+
+    /// DLSS frame generation: tags this frame's depth and motion vectors. Returns the frame
+    /// index for the present, 0 when nothing was tagged.
+    u64 TagFrameGen();
     /// nhlport: runs the memory maintenance of OnSubmit, without its GPU waits, when the game has
     /// not submitted "done" for a while and video memory is nearly full. Returns true when it ran.
     bool MaintainBetweenSubmitDones();

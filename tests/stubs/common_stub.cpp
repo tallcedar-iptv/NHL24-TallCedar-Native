@@ -2,9 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <string>
+#include <string_view>
 
 namespace Common {
 
 std::string GetCurrentThreadName() { return "shadPS4::Test"; }
 
 } // namespace Common
+
+namespace Diag {
+
+void NoteLog(std::string_view, int, const char*, int, const char*, std::string_view) {}
+
+} // namespace Diag

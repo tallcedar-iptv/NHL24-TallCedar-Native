@@ -86,6 +86,9 @@ inline PFN_vkGetInstanceProcAddr LoaderBeforeInstance(PFN_vkGetInstanceProcAddr 
     return plain;
 }
 inline void AfterDevice(vk::Instance, vk::PhysicalDevice, vk::Device) {}
+inline bool LoaderActive() {
+    return false;
+}
 inline bool Ready() {
     return false;
 }
