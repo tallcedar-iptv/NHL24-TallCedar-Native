@@ -23,8 +23,8 @@
     behind a 01.00 param.sfo, the 0xEB went into some other instruction and the replay je stayed,
     so the game froze at the first face-off or earlier. The signature is found wherever it is; it is
     in the 01.60 eboot exactly once (HajDEO docs/DEVLOG.sk.md, v0.9.0). A mask line is used whatever
-    AppVer says. The emulator logs the address it patched, and a warning if the signature is in more
-    than one place.
+    AppVer says. The emulator logs the address it patched. A signature in more than one place is
+    not applied: nothing is written.
   -->
   <Metadata Name="Synchronous replay compression (fixes black ice / frozen gameplay)" isEnabled="true" AppVer="01.00 / 01.60" AppElf="eboot.bin" Author="nhlport">
     <PatchList>

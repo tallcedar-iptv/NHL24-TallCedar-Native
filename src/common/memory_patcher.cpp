@@ -21,6 +21,7 @@
 #include "core/emulator_state.h"
 #include "core/file_format/psf.h"
 #include "memory_patcher.h"
+#include "common/pattern_match.h"
 #include "common/types.h"
 #include "common/utah_branding.h"
 #include "core/memory.h"
@@ -808,17 +809,18 @@ void PatchMemory(const patchInfo& patch) {
         // written at address 0 + Offset: that crashed the game at its start.
         u32 matches = 0;
         const uintptr_t match = PatternScan(patch.offsetStr, &matches);
-        if (match == 0) {
+        const auto result = ClassifyPatternMatch(match, matches);
+        if (result == PatternMatchResult::Missing) {
             LOG_ERROR(Loader, "Patch {} not applied: its signature {} is not in {}",
                       patch.modNameStr, patch.offsetStr, g_eboot_name);
             return;
         }
-        if (matches > 1) {
+        if (result == PatternMatchResult::Ambiguous) {
             LOG_WARNING(Loader,
-                        "Patch {}: its signature {} is in {} places of {}, the first one at {:#x} "
-                        "(eboot offset {:#x}) is patched",
-                        patch.modNameStr, patch.offsetStr, matches, g_eboot_name, match,
-                        match - g_eboot_address);
+                        "Patch {} not applied: its signature {} is in {} places of {} (expected "
+                        "one)",
+                        patch.modNameStr, patch.offsetStr, matches, g_eboot_name);
+            return;
         }
         cheatAddress = reinterpret_cast<void*>(match + patch.maskOffset);
     }
@@ -836,23 +838,36 @@ void PatchMemory(const patchInfo& patch) {
             return;
         }
 
-        // Find the base address using "Address"
-        uintptr_t baseAddress = PatternScan(patch.offsetStr);
-        if (baseAddress == 0) {
+        // Find both patterns before writing anything: a missing, repeated or invalid entry must
+        // change nothing.
+        u32 baseMatches = 0;
+        const uintptr_t baseAddress = PatternScan(patch.offsetStr, &baseMatches);
+        const auto baseResult = ClassifyPatternMatch(baseAddress, baseMatches);
+        if (baseResult == PatternMatchResult::Missing) {
             LOG_ERROR(Loader, "PatternScan failed for mask_jump32 with pattern: {}",
                       patch.offsetStr);
             return;
         }
-        uintptr_t patchAddress = baseAddress + patch.maskOffset;
+        if (baseResult == PatternMatchResult::Ambiguous) {
+            LOG_WARNING(Loader,
+                        "Patch {} not applied: its base signature {} is in {} places of {} "
+                        "(expected one)",
+                        patch.modNameStr, patch.offsetStr, baseMatches, g_eboot_name);
+            return;
+        }
 
-        // Fills the original region (jumpSize bytes) with NOPs
-        std::vector<u8> nopBytes(jumpSize, 0x90);
-        std::memcpy(reinterpret_cast<void*>(patchAddress), nopBytes.data(), nopBytes.size());
-
-        // Use "Target" to locate the start of the code cave
-        uintptr_t jump_target = PatternScan(patch.targetStr);
-        if (jump_target == 0) {
+        u32 targetMatches = 0;
+        const uintptr_t jump_target = PatternScan(patch.targetStr, &targetMatches);
+        const auto targetResult = ClassifyPatternMatch(jump_target, targetMatches);
+        if (targetResult == PatternMatchResult::Missing) {
             LOG_ERROR(Loader, "PatternScan failed to Target with pattern: {}", patch.targetStr);
+            return;
+        }
+        if (targetResult == PatternMatchResult::Ambiguous) {
+            LOG_WARNING(Loader,
+                        "Patch {} not applied: its target signature {} is in {} places of {} "
+                        "(expected one)",
+                        patch.modNameStr, patch.targetStr, targetMatches, g_eboot_name);
             return;
         }
 
@@ -870,6 +885,12 @@ void PatchMemory(const patchInfo& patch) {
             }
             payload.push_back(static_cast<u8>(byteVal));
         }
+
+        const uintptr_t patchAddress = baseAddress + patch.maskOffset;
+
+        // Fills the original region (jumpSize bytes) with NOPs
+        std::vector<u8> nopBytes(jumpSize, 0x90);
+        std::memcpy(reinterpret_cast<void*>(patchAddress), nopBytes.data(), nopBytes.size());
 
         // Calculates the end of the code cave (where the return jump will be inserted)
         uintptr_t code_cave_end = jump_target + payload.size();
@@ -947,7 +968,8 @@ static std::vector<int32_t> PatternToByte(const std::string& pattern) {
 }
 
 // Finds the first place of the eboot image that matches the signature ("48 83 ?? 08"), or 0.
-// `matches`, when given, gets the number of places that match.
+// `matches`, when given, gets the number of places that match; callers that write memory must
+// pass it and act only when it is 1.
 //
 // The image has unmapped gaps between its segments, and reading one faults, so the image is read
 // in chunks through SafeReadMemory, which stops at an unmapped page instead. A signature that is

@@ -18,8 +18,9 @@ Rules copied from src/common/memory_patcher.cpp (ApplyPatchesFromXML, PatchMemor
 - only <Metadata isEnabled="true" AppElf="eboot.bin">; a line that is not a mask is used only when AppVer is exactly the
   game's APP_VER; a mask line is used whatever AppVer says
 - Type byte/bytes: image offset = Address - 0x400000, the value written as is (no check of what was there)
-- Type mask: the first place of the image that matches the signature (?? = any byte) + Offset (decimal, counted from the
-  start of the match). The fixed emulator skips a mask whose signature is not found; the old one wrote at 0 + Offset.
+- Type mask: the image place that matches the signature (?? = any byte) + Offset (decimal, counted from the start of
+  the match), used only when the signature occurs exactly once. A missing or repeated signature writes nothing; the old
+  emulator wrote at 0 + Offset when the signature was not found.
 """
 import argparse
 import os
@@ -163,13 +164,16 @@ def apply(image, xml_text, app_ver, fixed_patcher=True):
             elif kind == 'mask':
                 hits = image.find_all(pattern(addr))
                 if not hits:
-                    out.append((name, text, None, 'skipped: signature not found' if fixed_patcher else
+                    out.append((name, text, None, 'not applied: signature not found' if fixed_patcher else
                                 'CRASH: signature not found, the old emulator writes at address 0 + Offset'))
+                    continue
+                if len(hits) > 1:
+                    out.append((name, text, None,
+                                f'not applied: signature is in {len(hits)} places (expected one)'))
                     continue
                 at = hits[0] + int(line.get('Offset') or 0)
                 image.mem[at:at + len(value) // 2] = bytes.fromhex(value)
-                note = f'written at the first of {len(hits)} places' if len(hits) > 1 else 'written (one place)'
-                out.append((name, text, at, note))
+                out.append((name, text, at, 'written (one place)'))
             else:
                 out.append((name, text, None, f'type {kind} is not checked by this script'))
     return out
@@ -205,18 +209,21 @@ def report(eboot, xml_path, app_ver):
                                               and at < image.size else '') + verdict)
     state = replay_state(image)
     patched = [s for s, b in state if b == 0xEB]
-    print('replay compression: ' + ('PATCHED (je -> jmp) at ' + ', '.join(f'{BASE + s + REPLAY_JE:#010x}' for s in patched)
-                                    if patched else 'NOT PATCHED: the game will freeze at the first face-off'))
-    return 0 if patched and not bad else 1
+    print('replay compression: ' + ('patched (je -> jmp) at ' + ', '.join(f'{BASE + s + REPLAY_JE:#010x}' for s in patched)
+                                    if patched else 'NOT patched: the je byte is still 74 at '
+                                    + ', '.join(f'{BASE + s + REPLAY_JE:#010x}' for s, b in state if b != 0xEB)))
+    return 0 if len(patched) == 1 and len(state) == 1 and not bad else 1
 
 
 # --- self test ------------------------------------------------------------------------------------------------------
-def synthetic(kind, replay_at, size=0x6A00000, gap=None):
+def synthetic(kind, replay_at, size=0x6A00000, gap=None, second_at=None):
     """An eboot of `size` bytes of 0x8B ('mov' bytes) with the replay signature at image offset replay_at. kind: 'elf' or
-    'self'. gap: (start, end) image range left out of the segments, as an unmapped gap."""
+    'self'. gap: (start, end) image range left out of the segments, as an unmapped gap. second_at: another place for
+    the same signature."""
     mem = bytearray(b'\x8b') * size
-    if replay_at is not None:
-        mem[replay_at:replay_at + len(REPLAY_SIG)] = REPLAY_SIG
+    for at in (replay_at, second_at):
+        if at is not None:
+            mem[at:at + len(REPLAY_SIG)] = REPLAY_SIG
     segs = [(0, size)] if gap is None else [(0, gap[0]), (gap[1], size - gap[1])]
     phdrs = b''
     body = b''
@@ -289,6 +296,16 @@ def selftest(old_xml, new_xml):
     log = apply(image, new, '01.60', fixed_patcher=False)
     print('note  new xml on an emulator WITHOUT the mask fix, game without the signature: '
           + '; '.join(w for *_x, w in log if 'replay' in _x[0].lower()))
+    # A signature in two places is ambiguous: the new emulator must write nothing.
+    image = Image(synthetic('self', 0x64E076B, second_at=0x6500000))
+    log = apply(image, new, '01.60')
+    sites = [s for s, _b in replay_state(image)]
+    untouched = len(sites) == 2 and all(image.mem[s + REPLAY_JE] == REPLAY_SIG[REPLAY_JE] for s in sites)
+    note = any('not applied' in w and '2 places' in w for _n, _t, _o, w in log)
+    print(('PASS' if untouched and note else 'FAIL')
+          + f'  new xml, signature in two places: je bytes are still 74 at {len(sites)} place(s); '
+          + '; '.join(w for *_x, w in log if 'not applied' in w))
+    failed['new'] += not (untouched and note)
     print(f"old xml: {failed['old']} failed; new xml: {failed['new']} failed")
     return 0 if failed['old'] and not failed['new'] else 1
 
@@ -296,7 +313,7 @@ def selftest(old_xml, new_xml):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('eboot', nargs='?')
-    ap.add_argument('--xml', help='the nhl24.xml to check (default: user\\patches\\nhl24.xml next to this script)')
+    ap.add_argument('--xml', help='the nhl24.xml to check (default: release/user/patches/nhl24.xml under the repo root)')
     ap.add_argument('--app-ver')
     ap.add_argument('--selftest', nargs=2, metavar=('OLD_XML', 'NEW_XML'))
     a = ap.parse_args()
@@ -304,7 +321,8 @@ def main():
         return selftest(*a.selftest)
     if not a.eboot:
         ap.error('give an eboot.bin or --selftest')
-    xml_path = a.xml or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'user', 'patches', 'nhl24.xml')
+    xml_path = a.xml or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'release', 'user', 'patches',
+                                     'nhl24.xml')
     return report(a.eboot, xml_path, a.app_ver)
 
 
