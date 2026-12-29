@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <system_error>
 #include <thread>
 #include <unordered_set>
@@ -30,6 +31,7 @@
 #include "common/decoder.h"
 #include "common/signal_context.h"
 #include "common/types.h"
+#include "core/instruction_overlap.h"
 #include "core/signals.h"
 #include "core/tls.h"
 #include "cpu_patches.h"
@@ -1767,6 +1769,24 @@ DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
         if (!discovered_block) {
             break;
         }
+    }
+    // From NHL 24 Icehouse (Puck Peak, December 2026), GPL-2.0-or-later: a guessed jump target can
+    // lie inside an instruction, and then two decodings of the same bytes overlap. Only one of them
+    // is real and nothing here tells which, so neither may be rewritten: a jump written over the
+    // wrong one destroys the code of the real one.
+    std::vector<InstructionRange> decoded_ranges;
+    decoded_ranges.reserve(function.instructions.size());
+    for (const auto& [address, decoded] : function.instructions) {
+        decoded_ranges.push_back({address, decoded.instruction.length});
+    }
+    const std::set<uintptr_t> ambiguous = FindOverlappingInstructionAddresses(decoded_ranges);
+    if (!ambiguous.empty()) {
+        for (const uintptr_t address : ambiguous) {
+            function.instructions.erase(address);
+        }
+        function.requires_conservative_red_zone_tracking = true;
+        LOG_INFO(Core, "Left {} overlapping instructions as they are in the function at {:#x}",
+                 ambiguous.size(), function_start);
     }
     for (const uintptr_t branch_address : indirect_branches) {
         if (!function.indirect_branch_targets.contains(branch_address) &&
