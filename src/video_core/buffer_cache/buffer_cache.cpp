@@ -888,13 +888,22 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
             // of the HTile case above.
             const bool cleared = texture_cache.IsMetaCleared(device_addr, 0);
             const u32 cmask_fill = cleared ? 0u : 0xffffffffu;
-            runtime.FillBuffer(arena, arena->Offset(device_addr), size, cmask_fill);
+            // The shader's buffer can reach past the CMASK of a small target; filling all of it
+            // wrote over other GPU data behind it. NHLPORT_CMASK_LIMIT=0: fill all, as before.
+            static const bool limit_fill = [] {
+                const char* env = std::getenv("NHLPORT_CMASK_LIMIT");
+                return !(env && env[0] == '0');
+            }();
+            const u64 bound = limit_fill ? texture_cache.CmaskUpperBound(device_addr) : 0;
+            const u32 fill_size =
+                bound != 0 ? static_cast<u32>(std::min<u64>(size, bound)) : size;
+            runtime.FillBuffer(arena, arena->Offset(device_addr), fill_size, cmask_fill);
             // The game then treats every 4x4 block of the target as drawn (NHL 24 UI coverage
             // mask); remembered for the diagnostic log.
             if (!texture_cache.IsMetaShaderRead(device_addr)) {
                 texture_cache.MarkMetaShaderRead(device_addr);
-                LOG_INFO(Render_Vulkan, "CMASK {:#x} ({}) is read by a shader", device_addr,
-                         texture_cache.DescribeMeta(device_addr));
+                LOG_INFO(Render_Vulkan, "CMASK {:#x} ({}) is read by a shader: {} of {} bytes filled",
+                         device_addr, texture_cache.DescribeMeta(device_addr), fill_size, size);
             }
             return true;
         } else {

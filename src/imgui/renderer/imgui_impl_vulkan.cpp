@@ -274,6 +274,10 @@ void UploadTextureData::Destroy() {
     image_memory = VK_NULL_HANDLE;
 }
 
+// nhlport: the GPU thread and the present thread both add and remove textures, and one descriptor
+// pool must not be used by two threads at once.
+static std::mutex descriptor_pool_mutex;
+
 // Register a texture
 ImTextureID AddTexture(vk::ImageView image_view, vk::ImageLayout image_layout,
                        vk::Sampler sampler) {
@@ -292,6 +296,7 @@ ImTextureID AddTexture(vk::ImageView image_view, vk::ImageLayout image_layout,
             .descriptorSetCount = 1,
             .pSetLayouts = &bd->descriptor_set_layout,
         };
+        std::scoped_lock pool_lock{descriptor_pool_mutex};
         descriptor_set = CheckVkResult(v.device.allocateDescriptorSets(alloc_info)).front();
     }
 
@@ -481,7 +486,10 @@ void RemoveTexture(ImTextureID texture) {
     IM_ASSERT(texture != nullptr);
     VkData* bd = GetBackendData();
     const InitInfo& v = bd->init_info;
-    CheckVkErr(v.device.freeDescriptorSets(bd->descriptor_pool, {texture->descriptor_set}));
+    {
+        std::scoped_lock pool_lock{descriptor_pool_mutex};
+        CheckVkErr(v.device.freeDescriptorSets(bd->descriptor_pool, {texture->descriptor_set}));
+    }
     delete texture;
 }
 

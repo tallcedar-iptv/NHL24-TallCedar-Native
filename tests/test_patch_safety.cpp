@@ -4,6 +4,7 @@
 #include <array>
 #include <gtest/gtest.h>
 
+#include "common/nhl_limits.h"
 #include "common/pattern_match.h"
 #include "core/instruction_overlap.h"
 
@@ -61,3 +62,51 @@ TEST(InstructionOverlapSafety, InputOrderDoesNotMatter) {
 
 } // namespace
 } // namespace Core
+
+namespace NhlLimits {
+namespace {
+
+TEST(CmaskLimit, UnknownSizeIsNoLimit) {
+    EXPECT_EQ(CmaskBytes(0, 1080, 1), 0u);
+    EXPECT_EQ(CmaskBytes(1920, 0, 1), 0u);
+}
+
+TEST(CmaskLimit, CoversTheWholePicture) {
+    // 1920x1080: 2048x2048 padded, 256x256 tiles of half a byte
+    EXPECT_EQ(CmaskBytes(1920, 1080, 1), 32768u);
+    EXPECT_EQ(CmaskBytes(832, 112, 1), 8192u);
+    EXPECT_EQ(CmaskBytes(832, 112, 6), 6u * 8192u);
+    EXPECT_EQ(CmaskBytes(832, 112, 0), 8192u);
+}
+
+TEST(HangWatch, StandingStillForTheLimitIsAHang) {
+    HangWatch w{10};
+    for (int i = 0; i < 14; ++i) {
+        EXPECT_FALSE(w.Add(2, true, 10, 30));
+    }
+    EXPECT_TRUE(w.Add(2, true, 10, 30));
+}
+
+TEST(HangWatch, AnyProgressStartsAgain) {
+    HangWatch w{10};
+    for (int i = 0; i < 100; ++i) {
+        EXPECT_FALSE(w.Add(2, true, 10 + i / 10, 30));
+    }
+}
+
+TEST(HangWatch, WorkNotHandedOverYetIsNoHang) {
+    HangWatch w{10};
+    for (int i = 0; i < 100; ++i) {
+        EXPECT_FALSE(w.Add(2, false, 10, 30)); // the game is paused or compiles shaders
+    }
+}
+
+TEST(HangWatch, ZeroWaitsForever) {
+    HangWatch w{10};
+    for (int i = 0; i < 1000; ++i) {
+        EXPECT_FALSE(w.Add(2, true, 10, 0));
+    }
+}
+
+} // namespace
+} // namespace NhlLimits

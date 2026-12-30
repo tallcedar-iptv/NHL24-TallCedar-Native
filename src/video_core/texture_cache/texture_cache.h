@@ -8,6 +8,7 @@
 #include <mutex>
 #include <vector>
 #include <absl/container/flat_hash_map.h>
+#include "common/nhl_limits.h"
 #include <absl/container/flat_hash_set.h>
 
 #include "common/lru_cache.h"
@@ -255,6 +256,14 @@ public:
             return it->second.type;
         }
         return std::nullopt;
+    }
+
+    /// nhlport: the most CMASK bytes that belong to the image of this surface; 0 if it is unknown.
+    u64 CmaskUpperBound(VAddr address) const {
+        const auto it = surface_metas.find(address);
+        return it == surface_metas.end()
+                   ? 0
+                   : NhlLimits::CmaskBytes(it->second.width, it->second.height, it->second.layers);
     }
 
     /// nhlport: human-readable description of a metadata surface for the diagnostic log.
@@ -512,6 +521,9 @@ private:
         u32 refs = 0; ///< nhlport: images linked to this metadata surface
         bool shader_read = false; ///< nhlport: a shader reads this surface (coverage masks)
         std::string owner;        ///< nhlport: last image linked (diagnostics)
+        u32 width = 0;            ///< nhlport: size of that image, see CmaskUpperBound
+        u32 height = 0;
+        u32 layers = 1;
     };
 
     /// nhlport: link an image to a metadata surface. The entry is created on first use (all

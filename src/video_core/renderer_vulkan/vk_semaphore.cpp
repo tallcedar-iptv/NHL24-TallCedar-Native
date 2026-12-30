@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
 #include <limits>
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 #include "common/assert.h"
 #include "common/diag_log.h"
+#include "common/nhl_limits.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
 
@@ -72,6 +74,14 @@ void Semaphore::Wait(u64 tick) {
     // freezing silently; a lost device is a hard error rather than an endless loop.
     constexpr u64 SliceNs = 2000000000ULL;
     u32 waited_s = 0;
+    // nhlport: a GPU that finishes nothing for this long will not come back, and Windows does not
+    // always reset it: the picture stood still until the player ended the game by hand.
+    // NHLPORT_GPU_HANG_S: seconds, 0 = wait forever, as before 1.1.7.
+    static const u32 hang_limit = [] {
+        const char* env = std::getenv("NHLPORT_GPU_HANG_S");
+        return env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 10)) : 30u;
+    }();
+    NhlLimits::HangWatch watch{KnownGpuTick()};
     while (true) {
         const auto result = instance.GetDevice().waitSemaphores(&wait_info, SliceNs);
         if (result == vk::Result::eSuccess) {
@@ -83,6 +93,10 @@ void Semaphore::Wait(u64 tick) {
         Refresh();
         LOG_WARNING(Render_Vulkan, "timeline wait {}s: tick {} known {} current {} thread {}",
                     waited_s, tick, KnownGpuTick(), CurrentTick(), Common::GetCurrentThreadName());
+        ASSERT_MSG(!watch.Add(2, tick < CurrentTick(), KnownGpuTick(), hang_limit),
+                   "The graphics card stopped answering: no work finished for {} seconds (waiting "
+                   "for {}, last finished {}). The game was closed.",
+                   hang_limit, tick, KnownGpuTick());
     }
     Refresh();
 }
