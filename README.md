@@ -1,4 +1,4 @@
-# NHL 24 PC — Tallcedar-native build (NHL24 PC v1.1.6)
+# NHL 24 PC — Tallcedar-native build (NHL24 PC v1.1.7)
 
 A native Windows emulator build for **NHL 24 (CUSA37933)** that combines three lines of work into
 one Tallcedar-native build:
@@ -9,7 +9,9 @@ one Tallcedar-native build:
 | **VRAM reclaim memory fix** | stops VRAM creeping over 2–3 full-game sessions |
 | **hilals/nhl24pc `v1.0.2`** | NVIDIA DLSS (SR + DLAA), up to 144 FPS cap, PS4 Pro mode, cutscene black-bar fix, Utah Mammoth branding/crests, `user\texture_override\*.dds` loader, startup/crash/freeze fixes |
 
-**Current build:** `NHL24 PC v1.1.6`, included with Overtime NHL 24 from `v0.1.42`. The emulator has its own version series, separate from the Overtime app versions.
+**Current build:** `NHL24 PC v1.1.7`, included with Overtime NHL 24 from `v0.1.43`. The emulator has its own version series, separate from the Overtime app versions.
+
+**New in v1.1.7:** when video memory is full, game buffers go to system memory (slower) instead of ending the game. The game closes with a reason in the log when the graphics card finishes nothing for 30 seconds, and after a fatal error the program ends within 5 seconds. `NHLPORT_RENDER_RES` draws the game at another size (experimental). Ideas and parts of the code come from NHL24PC V3.2 by LEVASTAK. Every change has a switch, see "New in 1.1.7". None of this has been checked in the game yet.
 
 **New in v1.1.6:** some code patches could overlap and crash the game at the start of a match; patches that cannot be read one way are now left alone. The replay-compression patch is found by its signature, so it also works in other dumps of the game, and a signature that is missing or found twice changes nothing. Experimental: frames made by NVIDIA DLSS Frame Generation on RTX 40 and 50 cards, off by default (`frame_gen` in `user\config.json`). It needs six NVIDIA files that are not included. None of this has been checked in the game yet.
 
@@ -27,7 +29,7 @@ one Tallcedar-native build:
 
 The `release\` folder contains the Windows build for download:
 
-- `nhl24.exe` — **NHL24 PC v1.1.6**, 61,309,440 bytes, SHA-256 `57bdcd128c44f1fd7017b067fba218ea4e23e80cc2cda50ba5df20ab8175299c` (FileVersion 1.1.6.0)
+- `nhl24.exe` — **NHL24 PC v1.1.7**, 61,306,880 bytes, SHA-256 `3e9d5cf419f326d879c999293f9304928efd0103d813ff839962735382369b69` (FileVersion 1.1.7.0)
 - `launcher.exe`, `bbport_dlss.dll`, `nvngx_dlss.dll`, `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 - `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 - `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
