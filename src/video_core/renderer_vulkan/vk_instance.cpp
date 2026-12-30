@@ -210,6 +210,12 @@ std::string Instance::GetDriverVersionName() {
 // nhlport: VK_EXT_pageable_device_local_memory is on (see CreateDevice)
 static bool vram_paging = false;
 
+/// nhlport: NHLPORT_VRAM_BUDGET_MB in bytes, 0 when it is not set.
+static u64 PretendedVideoMemory() {
+    const char* env = std::getenv("NHLPORT_VRAM_BUDGET_MB");
+    return env ? std::strtoull(env, nullptr, 10) * 1_MB : 0;
+}
+
 bool Instance::CreateDevice() {
     const vk::StructureChain feature_chain = physical_device.getFeatures2<
         vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
@@ -748,11 +754,27 @@ void Instance::CreateAllocator() {
         .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
     };
 
+    // nhlport: imitates a card with less video memory, to test low memory on a bigger card.
+    const u64 pretend = PretendedVideoMemory();
+    std::array<VkDeviceSize, VK_MAX_MEMORY_HEAPS> heap_limits;
+    heap_limits.fill(VK_WHOLE_SIZE);
+    if (pretend != 0) {
+        const auto props = physical_device.getMemoryProperties();
+        for (u32 i = 0; i < props.memoryHeapCount; ++i) {
+            if (props.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+                heap_limits[i] = std::min<VkDeviceSize>(props.memoryHeaps[i].size, pretend);
+            }
+        }
+        LOG_WARNING(Render_Vulkan, "Video memory limited to {} MB (NHLPORT_VRAM_BUDGET_MB)",
+                    pretend / 1_MB);
+    }
+
     const VmaAllocatorCreateInfo allocator_info = {
         .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT |
                  (vram_paging ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0u),
         .physicalDevice = physical_device,
         .device = *device,
+        .pHeapSizeLimit = pretend != 0 ? heap_limits.data() : nullptr,
         .pVulkanFunctions = &functions,
         .instance = *instance,
         .vulkanApiVersion = TargetVulkanApiVersion,
@@ -843,6 +865,9 @@ void Instance::CollectPhysicalMemoryInfo() {
     }
     if (!IsIntegrated()) {
         // We reserve some memory for the system.
+        if (const u64 pretend = PretendedVideoMemory(); pretend != 0) {
+            total_memory_budget = std::min(total_memory_budget, pretend);
+        }
         const u64 system_memory = std::min<u64>(total_memory_budget / 8, 1_GB);
         total_memory_budget -= system_memory;
         return;
