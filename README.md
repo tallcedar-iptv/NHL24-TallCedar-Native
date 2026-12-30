@@ -56,6 +56,25 @@ With bit 0 clear (`NHLPORT_VRAM_GC=0`) the texture cache takes the v0.9.5 code p
 
 Diagnostics: run with `NHLPORT_DIAG=1` for the memory-detail line in the overlay (F1).
 
+## New in 1.1.7
+
+None of this has been seen working in the game yet. Each change has its own switch (an environment variable), and with all of them off the emulator takes the same path as 1.1.6. Ideas and parts of the code come from **NHL24PC V3.2 by LEVASTAK** (same HajDEO base, GPL-2.0).
+
+| Switch | Default | What it does |
+|---|---|---|
+| `NHLPORT_ARENA_FALLBACK=0` | on | When video memory is full, game buffers go to system memory (slower) instead of ending the game |
+| `NHLPORT_VRAM_PAGING=0` | on where the card can | The driver may move video memory to system memory by itself |
+| `NHLPORT_IMAGE_OVER_BUDGET=0` | on | A picture over the video memory budget is tried once more without the budget |
+| `NHLPORT_CMASK_LIMIT=0` | on | A colour mask fill stops at the end of its own picture's mask |
+| `NHLPORT_GPU_HANG_S=0` | 30 | Seconds in which the card finishes nothing before the game is closed with a reason in the log |
+| `NHLPORT_CLOSE_AFTER_ERROR=0` | on | After a fatal error the program ends within 5 seconds, also when closing hangs |
+| `NHLPORT_AJM_FAIL_RESULT=0` | on | The game is told when a sound it asked for cannot come |
+| `NHLPORT_RENDER_RES=1280x720` | not set | Draws the game at `1280x720`, `1920x1080`, `2560x1440` or `3840x2160` (experimental). Changed in memory only, never in `eboot.bin`; the start of the log says what was changed |
+
+The overlay's descriptor pool is also locked now, so two threads cannot use it at once (no switch).
+
+**To test low memory on a bigger card:** `NHLPORT_VRAM_BUDGET_MB=4096` imitates a 4 GB card, `NHLPORT_ARENA_VRAM_LIMIT_MB=256` sends most game buffers to system memory.
+
 ## Running
 
 The emulator looks for `user\` next to `nhl24.exe` (on Windows it ignores `NHLPORT_USER_DIR`). Do not start a bare copy of `nhl24.exe` without its `user\` folder.

@@ -21,6 +21,7 @@
 #include "core/emulator_state.h"
 #include "core/file_format/psf.h"
 #include "memory_patcher.h"
+#include "nhl_limits.h"
 #include "common/pattern_match.h"
 #include "common/types.h"
 #include "common/utah_branding.h"
@@ -709,6 +710,38 @@ static void StartUtahUniformMonitor() {
     }).detach();
 }
 
+// nhlport: the size the game draws at. It is a Frostbite settings block in the game's data, 1.0f 1.0f
+// 0 0 | width height | 0 0 | 3840 2160, found once in 01.00 and once in 01.60 (signature: NHL24PC V3.2
+// by LEVASTAK, GPL-2.0). Only the copy in memory is changed, never eboot.bin.
+// NHLPORT_RENDER_RES=1280x720, 1920x1080, 2560x1440 or 3840x2160; not set: nothing is touched.
+static void ApplyRenderResolution() {
+    const char* env = std::getenv("NHLPORT_RENDER_RES");
+    if (env == nullptr || *env == '\0') {
+        return;
+    }
+    const auto size = NhlLimits::ParseRenderResolution(env);
+    if (!size) {
+        LOG_ERROR(Loader, "NHLPORT_RENDER_RES={} is not a known size, nothing changed", env);
+        return;
+    }
+    static const std::string signature =
+        "00 00 80 3F 00 00 80 3F 00 00 00 00 00 00 00 00 ?? ?? ?? ?? ?? ?? ?? ?? "
+        "00 00 00 00 00 00 00 00 00 0F 00 00 70 08 00 00";
+    u32 matches = 0;
+    const uintptr_t match = PatternScan(signature, &matches);
+    if (ClassifyPatternMatch(match, matches) != PatternMatchResult::Unique) {
+        LOG_ERROR(Loader, "Render resolution not changed: its place was found {} times in {}",
+                  matches, g_eboot_name);
+        return;
+    }
+    u32 old[2];
+    std::memcpy(old, reinterpret_cast<const void*>(match + 16), sizeof(old));
+    const u32 now[2] = {size->width, size->height};
+    std::memcpy(reinterpret_cast<void*>(match + 16), now, sizeof(now));
+    LOG_INFO(Loader, "Render resolution {}x{} (was {}x{}), Address {:#x}", now[0], now[1], old[0],
+             old[1], match + 16 - g_eboot_address + 0x400000);
+}
+
 void OnGameLoaded() {
     std::filesystem::path patch_dir = Common::FS::GetUserPath(Common::FS::PathType::PatchesDir);
     if (!patch_file.empty()) {
@@ -762,6 +795,7 @@ void OnGameLoaded() {
         }
     }
     ApplyPendingPatches();
+    ApplyRenderResolution();
     ApplyOvertimePatches(patch_dir / "nhl24.overtime.xml");
     InstallUtahBrandingHook();
     ScanAndPatchUtahUniforms();

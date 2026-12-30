@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 // nhlport: small decisions without Vulkan or game memory, so tests/test_patch_safety.cpp can check them.
 namespace NhlLimits {
@@ -42,5 +44,28 @@ private:
     uint64_t last_tick;
     uint32_t stalled = 0;
 };
+
+struct Resolution {
+    uint32_t width;
+    uint32_t height;
+    bool operator==(const Resolution&) const = default;
+};
+
+/// NHLPORT_RENDER_RES: one of the four sizes the game may be drawn at, or nothing.
+[[nodiscard]] constexpr std::optional<Resolution> ParseRenderResolution(std::string_view text) {
+    if (text == "1280x720") {
+        return Resolution{1280, 720};
+    }
+    if (text == "1920x1080") {
+        return Resolution{1920, 1080};
+    }
+    if (text == "2560x1440") {
+        return Resolution{2560, 1440};
+    }
+    if (text == "3840x2160") {
+        return Resolution{3840, 2160};
+    }
+    return std::nullopt;
+}
 
 } // namespace NhlLimits
