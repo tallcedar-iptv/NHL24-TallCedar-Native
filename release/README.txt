@@ -1,4 +1,4 @@
-﻿NHL24 PC v1.1.5 — Tallcedar-native build (HajDEO v0.9.5 + hilals v1.0.2 + VRAM reclaim memory fix)
+﻿NHL24 PC v1.1.6 — Tallcedar-native build (HajDEO v0.9.5 + hilals v1.0.2 + VRAM reclaim memory fix)
 
 NHL24 PC - ready-to-run package
 ================================
