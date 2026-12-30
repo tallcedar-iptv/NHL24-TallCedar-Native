@@ -205,6 +205,7 @@ private:
     struct ArenaAllocation {
         vk::DeviceMemory memory;
         u64 size;
+        bool device_local;
         boost::container::small_vector<Interval, 2> ranges; ///< in blocks
     };
     static constexpr u64 USE_WINDOW_BITS = 21;
@@ -216,7 +217,16 @@ private:
     bool dma_used{}; ///< shaders read the arenas by raw address: usage is unknown, never reclaim
     std::atomic<bool> arena_unbind_queued{}; ///< reclaim queued an unbind: order bind batches after it
 
+    /// nhlport: allocates backing memory for the arenas. When video memory is full it takes system
+    /// memory instead of ending the game (NHLPORT_ARENA_FALLBACK=0: end it, as before 1.1.7).
+    vk::DeviceMemory AllocateArenaMemory(u64 size, bool& device_local);
+
     u32 arena_memory_type_index{};
+    boost::container::small_vector<u32, 8> arena_fallback_types; ///< empty: no fallback
+    u64 arena_device_bytes{};
+    u64 arena_host_bytes{};
+    u64 arena_device_limit{}; ///< NHLPORT_ARENA_VRAM_LIMIT_MB, to test the fallback
+    u32 arena_device_skips{}; ///< requests left that do not try video memory after it ran out
     u32 block_size{};
     u32 block_shift{};
     u32 blocks_per_arena_page{};
