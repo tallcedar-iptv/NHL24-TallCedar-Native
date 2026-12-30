@@ -3498,6 +3498,9 @@ void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 init
     }
     if (inserted || new_link || retyped) {
         const auto& i = image.info;
+        it->second.width = i.size.width;
+        it->second.height = i.size.height;
+        it->second.layers = i.resources.layers;
         it->second.owner = fmt::format("{}x{} {} mips {} layers {} @ {:#x}{}", i.size.width,
                                        i.size.height, vk::to_string(i.pixel_format),
                                        i.resources.levels, i.resources.layers, i.guest_address,
