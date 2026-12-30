@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdlib>
 #include <memory>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -117,6 +119,24 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
+    // nhlport: over the video memory budget. Try once more without the budget limit, so the driver
+    // can place the image somewhere slower. NHLPORT_IMAGE_OVER_BUDGET=0: end the game, as before.
+    static const bool over_budget = [] {
+        const char* env = std::getenv("NHLPORT_IMAGE_OVER_BUDGET");
+        return !(env && env[0] == '0');
+    }();
+    if (result != VK_SUCCESS && over_budget) {
+        VmaAllocationCreateInfo relaxed = alloc_ci;
+        relaxed.flags = 0;
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &relaxed, &unsafe_image, &allocation,
+                                &alloc_info);
+        static std::atomic<u32> warned{0};
+        if (warned.fetch_add(1) < 5) {
+            LOG_WARNING(Render_Vulkan, "image {}x{} is over the video memory budget, retried: {}",
+                        image_ci.extent.width, image_ci.extent.height,
+                        vk::to_string(vk::Result{result}));
+        }
+    }
     ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};
