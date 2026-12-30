@@ -108,5 +108,15 @@ TEST(HangWatch, ZeroWaitsForever) {
     }
 }
 
+TEST(RenderResolution, OnlyTheFourSizes) {
+    EXPECT_EQ(ParseRenderResolution("1280x720"), (Resolution{1280, 720}));
+    EXPECT_EQ(ParseRenderResolution("1920x1080"), (Resolution{1920, 1080}));
+    EXPECT_EQ(ParseRenderResolution("2560x1440"), (Resolution{2560, 1440}));
+    EXPECT_EQ(ParseRenderResolution("3840x2160"), (Resolution{3840, 2160}));
+    for (const auto* bad : {"", "0x0", "1600x900", "1920x1080 ", "1920X1080", "99999x99999"}) {
+        EXPECT_FALSE(ParseRenderResolution(bad)) << bad;
+    }
+}
+
 } // namespace
 } // namespace NhlLimits
