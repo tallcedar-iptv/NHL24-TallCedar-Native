@@ -119,6 +119,26 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
         FindMemoryType(instance.GetMemoryProperties(), vk::MemoryPropertyFlagBits::eDeviceLocal,
                        reqs.memoryTypeBits)
             .value();
+    // nhlport: the memory types to take when that one is full, the other video memory first.
+    const char* fallback = std::getenv("NHLPORT_ARENA_FALLBACK");
+    if (!(fallback && fallback[0] == '0')) {
+        const auto& props = instance.GetMemoryProperties();
+        for (const bool want_local : {true, false}) {
+            for (u32 i = 0; i < props.memoryTypeCount; ++i) {
+                const bool local = static_cast<bool>(props.memoryTypes[i].propertyFlags &
+                                                     vk::MemoryPropertyFlagBits::eDeviceLocal);
+                if (i != arena_memory_type_index && ((reqs.memoryTypeBits >> i) & 1) != 0 &&
+                    local == want_local) {
+                    arena_fallback_types.push_back(i);
+                }
+            }
+        }
+        if (const char* env = std::getenv("NHLPORT_ARENA_VRAM_LIMIT_MB")) {
+            arena_device_limit = std::strtoull(env, nullptr, 10) * 1_MB;
+        }
+        LOG_INFO(Render, "buffer arena: memory type {}, {} types to fall back to, limit {} MB",
+                 arena_memory_type_index, arena_fallback_types.size(), arena_device_limit / 1_MB);
+    }
 
     const u64 bda_pagetable_size =
         (blocks_per_arena_page * NUM_ARENA_PAGES) * sizeof(vk::DeviceAddress);
@@ -212,6 +232,7 @@ void BufferCache::ReclaimArena() {
         scheduler.DeferOperation([device = instance.GetDevice(), memory = allocation.memory] {
             device.freeMemory(memory);
         });
+        (allocation.device_local ? arena_device_bytes : arena_host_bytes) -= allocation.size;
         VramReclaim::arena_freed_bytes.fetch_add(allocation.size, std::memory_order_relaxed);
         VramReclaim::arena_bytes.fetch_sub(allocation.size, std::memory_order_relaxed);
         VramReclaim::arena_allocations.fetch_sub(1, std::memory_order_relaxed);
@@ -698,27 +719,21 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         return;
     }
 
-    const vk::MemoryAllocateFlagsInfo alloc_flags = {
-        .flags = vk::MemoryAllocateFlagBits::eDeviceAddress,
-    };
-    const vk::MemoryAllocateInfo alloc_info = {
-        .pNext = &alloc_flags,
-        .allocationSize = resident_blocks << block_shift,
-        .memoryTypeIndex = arena_memory_type_index,
-    };
+    const u64 alloc_size = u64{resident_blocks} << block_shift;
+    bool device_local = true;
     const auto alloc_start = std::chrono::steady_clock::now();
-    const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+    const auto device_memory = AllocateArenaMemory(alloc_size, device_local);
     bind_stats.alloc_ms += MsSince(alloc_start);
-    bind_stats.bytes += alloc_info.allocationSize;
+    bind_stats.bytes += alloc_size;
     ++bind_stats.allocations;
     if (VramReclaim::Enabled(VramReclaim::Arena)) {
         auto& allocation =
             arena_allocations.emplace_back(
-                ArenaAllocation{device_memory, alloc_info.allocationSize, {}});
+                ArenaAllocation{device_memory, alloc_size, device_local, {}});
         for (const auto& range : bind_ranges) {
             allocation.ranges.push_back(range);
         }
-        VramReclaim::arena_bytes.fetch_add(alloc_info.allocationSize, std::memory_order_relaxed);
+        VramReclaim::arena_bytes.fetch_add(alloc_size, std::memory_order_relaxed);
         VramReclaim::arena_allocations.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -758,6 +773,71 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
 
     staging.Flush();
     runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+}
+
+vk::DeviceMemory BufferCache::AllocateArenaMemory(u64 size, bool& device_local) {
+    const vk::MemoryAllocateFlagsInfo alloc_flags = {
+        .flags = vk::MemoryAllocateFlagBits::eDeviceAddress,
+    };
+    vk::MemoryAllocateInfo alloc_info = {
+        .pNext = &alloc_flags,
+        .allocationSize = size,
+        .memoryTypeIndex = arena_memory_type_index,
+    };
+    const auto device = instance.GetDevice();
+    device_local = true;
+    if (arena_fallback_types.empty()) {
+        const auto memory = Vulkan::Check(device.allocateMemory(alloc_info));
+        arena_device_bytes += size;
+        return memory;
+    }
+    // Once video memory is full, only every 32nd request tries it again: a request that fails can
+    // be slow while the driver looks for memory to give up. Nothing is freed here: an image that
+    // the draw being prepared uses could be among it. The texture cache frees by itself.
+    const bool over_limit =
+        arena_device_limit != 0 && arena_device_bytes + size > arena_device_limit;
+    const bool try_device = !over_limit && (arena_device_skips == 0 || --arena_device_skips == 0);
+    vk::Result last_result = vk::Result::eErrorOutOfDeviceMemory;
+    if (try_device) {
+        const auto [result, memory] = device.allocateMemory(alloc_info);
+        if (result == vk::Result::eSuccess) {
+            arena_device_bytes += size;
+            return memory;
+        }
+        last_result = result;
+        arena_device_skips = 32;
+    }
+    for (const u32 type : arena_fallback_types) {
+        const bool local =
+            static_cast<bool>(instance.GetMemoryProperties().memoryTypes[type].propertyFlags &
+                              vk::MemoryPropertyFlagBits::eDeviceLocal);
+        if (local && !try_device) {
+            continue;
+        }
+        alloc_info.memoryTypeIndex = type;
+        const auto [result, memory] = device.allocateMemory(alloc_info);
+        if (result != vk::Result::eSuccess) {
+            last_result = result;
+            continue;
+        }
+        u64& bytes = local ? arena_device_bytes : arena_host_bytes;
+        const bool crossed = bytes == 0 || (bytes >> 28) != ((bytes + size) >> 28);
+        bytes += size;
+        if (crossed) { // the first time, then every 256 MB
+            LOG_WARNING(Render,
+                        "buffer arena: video memory is full, {} KB placed in memory type {} ({} MB "
+                        "on the card, {} MB in system memory)",
+                        size >> 10, type, arena_device_bytes >> 20, arena_host_bytes >> 20);
+        }
+        device_local = local;
+        return memory;
+    }
+    ASSERT_MSG(false,
+               "Out of memory for game buffers: {} ({} MB on the card, {} MB in system memory, "
+               "request {} KB)",
+               vk::to_string(last_result), arena_device_bytes >> 20, arena_host_bytes >> 20,
+               size >> 10);
+    return {};
 }
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
