@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
@@ -10,6 +11,7 @@
 #include "core/libraries/ajm/ajm_error.h"
 #include "core/libraries/ajm/ajm_instance.h"
 #include "core/libraries/ajm/ajm_instance_statistics.h"
+#include "core/libraries/ajm/ajm_result.h"
 #include "core/libraries/ajm/ajm_mp3.h"
 #include "core/libraries/error_codes.h"
 
@@ -92,6 +94,20 @@ void AjmContext::ProcessBatch(u32 id, std::span<AjmJob> jobs) {
                     // taking the whole emulator down.
                     LOG_WARNING(Lib_Ajm, "Batch {} references destroyed instance {}, job skipped",
                                 id, job.instance_id);
+                    // Tell the game that the job failed. Untouched results read as "nothing yet",
+                    // and it can wait forever for that sound. NHLPORT_AJM_FAIL_RESULT=0: as before.
+                    static const bool report = [] {
+                        const char* env = std::getenv("NHLPORT_AJM_FAIL_RESULT");
+                        return !(env && env[0] == '0');
+                    }();
+                    if (report && job.output.p_result) {
+                        job.output.p_result->result = ORBIS_AJM_RESULT_FATAL;
+                        job.output.p_result->internal_result = 0;
+                    }
+                    if (report && job.output.p_stream) {
+                        job.output.p_stream->input_consumed = 0;
+                        job.output.p_stream->output_written = 0;
+                    }
                     continue;
                 }
                 instance = *p_instance;
