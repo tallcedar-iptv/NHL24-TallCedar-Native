@@ -9,7 +9,7 @@ one Tallcedar-native build:
 | **VRAM reclaim memory fix** | stops VRAM creeping over 2–3 full-game sessions |
 | **hilals/nhl24pc `v1.0.2`** | NVIDIA DLSS (SR + DLAA), up to 144 FPS cap, PS4 Pro mode, cutscene black-bar fix, Utah Mammoth branding/crests, `user\texture_override\*.dds` loader, startup/crash/freeze fixes |
 
-**Current build:** `NHL24 PC v1.1.7`, included with Overtime NHL 24 from `v0.1.43`. The emulator has its own version series, separate from the Overtime app versions.
+**Current build:** `NHL24 PC v1.1.7`, included with Overtime NHL 24 from `v0.1.43`, so also with 0.2.0. The emulator has its own version series, separate from the Overtime app versions.
 
 **New in v1.1.7:** when video memory is full, game buffers go to system memory (slower) instead of ending the game. The game closes with a reason in the log when the graphics card finishes nothing for 30 seconds, and after a fatal error the program ends within 5 seconds. `NHLPORT_RENDER_RES` draws the game at another size (experimental). Ideas and parts of the code come from NHL24PC V3.2 by LEVASTAK. Every change has a switch, see "New in 1.1.7". None of this has been checked in the game yet.
 
@@ -34,7 +34,7 @@ The `release\` folder contains the Windows build for download:
 - `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 - `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
 
-No game files, saves, or modified Utah `.dds` textures are bundled here. Overtime NHL 24 installs the Utah textures from its own app data when setting up the build.
+No game files, saves, or modified Utah `.dds` textures are bundled here. Overtime NHL 24 adds the Utah textures from its own app data when you press **Apply Utah update to all builds**.
 
 ## Features
 
@@ -47,7 +47,7 @@ No game files, saves, or modified Utah `.dds` textures are bundled here. Overtim
 
 ## The memory fix
 
-`NHLPORT_VRAM_GC` (default `1`; `0` turns the memory fix off; Overtime passes `1` when the Setup card's **Memory fix** switch is on and `0` when it is off):
+`NHLPORT_VRAM_GC` (default `1`; `0` turns the memory fix off; Overtime passes `1` when its **Memory fix** switch is on (Settings, Performance) and `0` when it is off):
 
 - **bit 0 (1)** — free *superseded* GPU-written images (newer images together overwrote at least 90% of the same guest range and the old one sat idle ≥ 60 GC ticks) and run the backport of shadPS4 mainline's **tiled-image download-back GC** (#3396), **edge-hash free** (#5450) and the **GC-download race fix** (#5820): idle GPU-written *tiled* images are detiled and written back to guest memory before being freed. The download path is gated to never touch layered arrays (jersey crests) or texture-override targets.
 - **bit 2 (4)** — experimental and opt-in: reclaim idle buffer-arena blocks (idle ≥ 1800 frames, only when device memory is above 60% of budget). It stops by itself once a bound shader reads the arena by raw address (DMA), and its bind-batch timeline wait chain only starts once it has actually queued an unbind, so the default mask never runs it.
