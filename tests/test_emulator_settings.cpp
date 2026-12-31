@@ -686,6 +686,36 @@ TEST_F(EmulatorSettingsTest, GetGPUOverrideableFieldsContainsWindowAndFullscreen
     EXPECT_TRUE(has("window_height"));
     EXPECT_TRUE(has("full_screen"));
     EXPECT_TRUE(has("vblank_frequency"));
+    EXPECT_TRUE(has("flip_rate_auto"));
+}
+
+TEST_F(EmulatorSettingsTest, FlipRateAutoIsOffByDefaultAndRoundTrips) {
+    EXPECT_FALSE(temp_settings->IsFlipRateAuto());
+    temp_settings->SetFlipRateAuto(true);
+    EXPECT_TRUE(temp_settings->IsFlipRateAuto());
+    ASSERT_TRUE(temp_settings->Save());
+
+    auto fresh = std::make_shared<EmulatorSettingsImpl>();
+    EmulatorSettingsImpl::SetInstance(fresh);
+    ASSERT_TRUE(fresh->Load());
+    EXPECT_TRUE(fresh->IsFlipRateAuto());
+}
+
+TEST_F(EmulatorSettingsTest, OldConfigWithoutFlipRateAutoKeepsOldFlipKeys) {
+    temp_settings->SetFlipRateIgnored(false);
+    temp_settings->SetFlipWhenReady(true);
+    ASSERT_TRUE(temp_settings->Save());
+    json j = ReadJson(ConfigJson());
+    ASSERT_TRUE(j["GPU"].contains("flip_rate_auto"));
+    j["GPU"].erase("flip_rate_auto");
+    WriteJson(ConfigJson(), j);
+
+    auto fresh = std::make_shared<EmulatorSettingsImpl>();
+    EmulatorSettingsImpl::SetInstance(fresh);
+    ASSERT_TRUE(fresh->Load());
+    EXPECT_FALSE(fresh->IsFlipRateAuto());
+    EXPECT_FALSE(fresh->IsFlipRateIgnored());
+    EXPECT_TRUE(fresh->IsFlipWhenReady());
 }
 
 TEST_F(EmulatorSettingsTest, FrameGenerationIsOffByDefault) {

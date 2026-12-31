@@ -1,4 +1,4 @@
-# NHL 24 PC — Tallcedar-native build (NHL24 PC v1.1.7)
+# NHL 24 PC — Tallcedar-native build (NHL24 PC v1.1.8)
 
 A native Windows emulator build for **NHL 24 (CUSA37933)** that combines three lines of work into
 one Tallcedar-native build:
@@ -9,7 +9,9 @@ one Tallcedar-native build:
 | **VRAM reclaim memory fix** | stops VRAM creeping over 2–3 full-game sessions |
 | **hilals/nhl24pc `v1.0.2`** | NVIDIA DLSS (SR + DLAA), up to 144 FPS cap, PS4 Pro mode, cutscene black-bar fix, Utah Mammoth branding/crests, `user\texture_override\*.dds` loader, startup/crash/freeze fixes |
 
-**Current build:** `NHL24 PC v1.1.7`, included with Overtime NHL 24 from `v0.1.43`. The emulator has its own version series, separate from the Overtime app versions.
+**Current build:** `NHL24 PC v1.1.8`. The emulator has its own version series, separate from the Overtime app versions.
+
+**New in v1.1.8:** automatic frame rate (`GPU.flip_rate_auto` in `user\config.json`, off by default). With a 60 Hz display limit it shows light frames the game asks for at 30 (menus) at full speed, keeps heavy cutscenes at a steady 30 and leaves gameplay (where the game asks for 60) unchanged. A gap between light and heavy and a 0.30 s hold prevent flicker: 600 draws or fewer is light, 800 or more is heavy. Request 2 (20 Hz) stays at 30, and a display limit other than 60 Hz turns automatic off so the old keys rule. While it picks 30, late frames are shown as with `flip_when_ready`; while it picks full speed, `flip_when_ready` is used as set. With the key absent or false the emulator behaves as 1.1.7. None of this has been checked in the game yet.
 
 **New in v1.1.7:** when video memory is full, game buffers go to system memory (slower) instead of ending the game. The game closes with a reason in the log when the graphics card finishes nothing for 30 seconds, and after a fatal error the program ends within 5 seconds. `NHLPORT_RENDER_RES` draws the game at another size (experimental). Ideas and parts of the code come from NHL24PC V3.2 by LEVASTAK. Every change has a switch, see "New in 1.1.7". None of this has been checked in the game yet.
 

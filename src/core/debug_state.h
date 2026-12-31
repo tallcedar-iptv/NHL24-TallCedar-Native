@@ -217,6 +217,12 @@ public:
         dispatch_count.fetch_add(1, std::memory_order_relaxed);
     }
 
+    // Raw draws of the frame being built (since the last flip), counted with logging off too.
+    [[nodiscard]] u32 GetFrameDrawCalls() const noexcept {
+        const s32 draws = draw_call_count.load(std::memory_order_relaxed);
+        return draws > 0 ? static_cast<u32>(draws) : 0u;
+    }
+
     [[nodiscard]] float GetDrawCallsAvg() const noexcept {
         return draw_call_count_avg.load(std::memory_order_relaxed);
     }

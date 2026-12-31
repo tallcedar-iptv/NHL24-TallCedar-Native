@@ -22,6 +22,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderdoc.h"
+#include "video_core/renderer_vulkan/host_passes/flip_rate_policy.h"
 #include "video_core/renderer_vulkan/host_passes/frame_gen.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
@@ -747,36 +748,101 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // right away instead of at the next vblank tick, still at most one per FPS-cap interval.
     // A frame that misses a tick by a little no longer waits a whole interval, and the game gets
     // its display buffer back that much sooner. Vblank events stay on the tick grid.
-    const bool flip_when_ready = [] {
+    const bool flip_when_ready_base = [] {
         if (const char* value = std::getenv("NHLPORT_FLIP_WHEN_READY");
             value != nullptr && *value) {
             return value[0] == '1';
         }
         return EmulatorSettings.IsFlipWhenReady();
     }();
+    const bool auto_rate_requested = EmulatorSettings.IsFlipRateAuto();
+    const u32 vblank_hz = EmulatorSettings.GetVblankFrequency();
+    const bool auto_rate =
+        auto_rate_requested && Vulkan::HostPasses::FlipRate::AutoRateApplies(vblank_hz);
+    if (auto_rate_requested && !auto_rate) {
+        LOG_INFO(Lib_VideoOut,
+                 "flip_rate_auto: vblank {} Hz is not 60; automatic rate is off", vblank_hz);
+    }
     using Clock = std::chrono::steady_clock;
+    const Clock::time_point thread_start = Clock::now();
     Clock::time_point last_flip{};
-    const auto min_flip_interval = [&] {
-        const u64 vblanks_per_flip =
-            EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
-        return vblank_period * vblanks_per_flip;
+    Vulkan::HostPasses::FlipRate::Policy auto_policy;
+    struct FramePlan {
+        u64 vblanks_per_flip = 1;
+        bool flip_when_ready = false;
+        int request = 0; // SetFlipRate value the plan was made for
+    };
+    FramePlan plan{1, flip_when_ready_base, 0};
+    bool plan_fresh = false; // made for the request at the front, not presented yet
+
+    const auto make_plan = [&]() -> FramePlan {
+        // Read the request once for the whole frame; the guest thread writes it on SetFlipRate.
+        const int request = main_port.flip_rate;
+        if (!auto_rate) {
+            return {EmulatorSettings.IsFlipRateIgnored() ? 1u : static_cast<u64>(request + 1),
+                    flip_when_ready_base, request};
+        }
+        const double now_s = std::chrono::duration<double>(Clock::now() - thread_start).count();
+        const u32 draws = DebugState.GetFrameDrawCalls();
+        const auto decision = auto_policy.Update(request, draws, now_s);
+        if (decision.switched) {
+            LOG_INFO(Lib_VideoOut, "flip_rate_auto: time {:.3f}s request {} draws {} rate {}",
+                     now_s, request, draws,
+                     decision.rate == Vulkan::HostPasses::FlipRate::Rate::Half30 ? 30 : 60);
+        }
+        const bool half = decision.rate == Vulkan::HostPasses::FlipRate::Rate::Half30;
+        return {half ? 2u : 1u, flip_when_ready_base || half, request};
+    };
+    const auto plan_for_pending = [&] {
+        if (plan_fresh && plan.request == main_port.flip_rate) {
+            return;
+        }
+        bool pending = false;
+        {
+            std::scoped_lock lk{mutex};
+            pending = !requests.empty();
+        }
+        if (pending) {
+            plan = make_plan();
+            plan_fresh = true;
+        }
+    };
+    // Without automatic rate the old reads keep their meaning on every check, as in 1.1.7.
+    const auto vblanks_now = [&]() -> u64 {
+        return auto_rate ? plan.vblanks_per_flip
+                         : (EmulatorSettings.IsFlipRateIgnored()
+                                ? 1u
+                                : static_cast<u64>(main_port.flip_rate + 1));
+    };
+    const auto ready_now = [&]() -> bool {
+        return auto_rate ? plan.flip_when_ready : flip_when_ready_base;
     };
     const auto flip_now = [&](const Request& request) {
         last_flip = Clock::now();
         Flip(request);
         FRAME_END;
+        plan_fresh = false;
     };
 
     u32 trigger_poll = 0;
     while (!token.stop_requested()) {
-        if (flip_when_ready && !DebugState.IsGuestThreadsPaused()) {
+        plan_for_pending();
+        if ((flip_when_ready_base || plan.flip_when_ready) &&
+            !DebugState.IsGuestThreadsPaused()) {
             // Until shortly before the next tick, flip requests as they arrive. The last 2 ms are
             // left to timer.Start() so the tick itself stays precise.
             const auto begin = Clock::now();
             const auto stop_at = begin + timer.GetTotalWait() - std::chrono::milliseconds(2);
-            const auto min_interval = min_flip_interval();
             std::unique_lock lock{mutex};
             while (!token.stop_requested()) {
+                if ((!plan_fresh || plan.request != main_port.flip_rate) && !requests.empty()) {
+                    plan = make_plan();
+                    plan_fresh = true;
+                    if (!flip_when_ready_base && !plan.flip_when_ready) {
+                        break; // the new request wants normal vblank pacing (e.g. request 0)
+                    }
+                }
+                const auto min_interval = vblank_period * vblanks_now();
                 const auto now = Clock::now();
                 if (!requests.empty()) {
                     const auto flip_at = last_flip + min_interval;
@@ -825,12 +891,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
 
         // Check if it's time to take a request.
+        plan_for_pending();
         auto& vblank_status = main_port.vblank_status;
-        const u64 vblanks_per_flip =
-            EmulatorSettings.IsFlipRateIgnored() ? 1 : main_port.flip_rate + 1;
+        const u64 vblanks_per_flip = vblanks_now();
         // With flip_when_ready a frame may have been shown just before this tick; keep the cap.
-        const bool flip_allowed = !flip_when_ready || Clock::now() + std::chrono::milliseconds(1) >=
-                                                          last_flip + min_flip_interval();
+        const bool flip_allowed = !ready_now() ||
+                                  Clock::now() + std::chrono::milliseconds(1) >=
+                                      last_flip + vblank_period * vblanks_per_flip;
         if (vblank_status.count % vblanks_per_flip == 0 && flip_allowed) {
             const auto request = receive_request();
             if (!request) {
@@ -843,6 +910,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     }
                 }
             } else {
+                if (!plan_fresh || plan.request != main_port.flip_rate) {
+                    plan = make_plan();
+                    plan_fresh = true;
+                }
                 flip_now(request);
             }
         }
