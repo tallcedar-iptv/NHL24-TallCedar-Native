@@ -24,7 +24,7 @@ To download and run the emulator, see the [README](../README.md).
 
 The `release\` folder contains the Windows build for download:
 
-- `nhl24.exe` — **NHL24 PC v1.1.7**, 61,322,240 bytes, SHA-256 `b135df39637fa4aa950bb698b89b2ee233404be2d49535724f80491cdcc3f724` (FileVersion 1.1.7.0)
+- `nhl24.exe` — **NHL24 PC v1.1.8**, 61,346,816 bytes, SHA-256 `9f59bd57a4917edad97badd47c2566286745622ff82e90f7715a782af0e1408a` (FileVersion 1.1.8.0)
 - `launcher.exe`, `bbport_dlss.dll`, `nvngx_dlss.dll`, `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 - `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 - `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
