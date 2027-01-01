@@ -718,6 +718,24 @@ TEST_F(EmulatorSettingsTest, OldConfigWithoutFlipRateAutoKeepsOldFlipKeys) {
     EXPECT_TRUE(fresh->IsFlipWhenReady());
 }
 
+TEST_F(EmulatorSettingsTest, GlobalWrongTypeForFlipRateAutoDoesNotAbort) {
+    WriteJson(ConfigJson(), json{{"GPU", {{"flip_rate_auto", "true"}, {"vblank_frequency", 59}}}});
+    EXPECT_TRUE(temp_settings->Load());
+    EXPECT_FALSE(temp_settings->IsFlipRateAuto());
+    EXPECT_EQ(temp_settings->GetVblankFrequency(), 59u);
+}
+
+TEST_F(EmulatorSettingsTest, GlobalNonObjectGpuSectionDoesNotAbort) {
+    WriteJson(ConfigJson(), json{{"GPU", "not an object"}, {"General", {{"language", "en"}}}});
+    EXPECT_TRUE(temp_settings->Load());
+}
+
+TEST_F(EmulatorSettingsTest, PerGameVblankZeroIsClampedTo30) {
+    WriteJson(GameConfig("CUSA37933"), json{{"GPU", {{"vblank_frequency", 0}}}});
+    ASSERT_TRUE(temp_settings->Load("CUSA37933"));
+    EXPECT_EQ(temp_settings->GetVblankFrequency(), 30u);
+}
+
 TEST_F(EmulatorSettingsTest, FrameGenerationIsOffByDefault) {
     EXPECT_EQ(EmulatorSettings.GetFrameGen(), "off");
     EXPECT_EQ(EmulatorSettings.GetFrameGenFrames(), 1u);

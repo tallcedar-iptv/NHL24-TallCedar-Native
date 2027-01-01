@@ -779,10 +779,8 @@ public:
     SETTING_FORWARD(m_gpu, FrameGenFrames, frame_gen_frames)
 
     u32 GetVblankFrequency() {
-        if (m_gpu.vblank_frequency.value < 30) {
-            return 30;
-        }
-        return m_gpu.vblank_frequency.get();
+        const u32 hz = m_gpu.vblank_frequency.get();
+        return hz < 30 ? 30 : hz;
     }
     void SetVblankFrequency(const u32& v, bool is_specific = false) {
         u32 val = v < 30 ? 30 : v;

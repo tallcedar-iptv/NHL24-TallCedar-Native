@@ -390,9 +390,35 @@ bool EmulatorSettingsImpl::Load(const std::string& serial) {
                 auto mergeGroup = [&gj](auto& group, const char* section) {
                     if (!gj.contains(section))
                         return;
+                    if (!gj.at(section).is_object()) {
+                        LOG_ERROR(Config, "Settings section {} is not an object; it is ignored", section);
+                        return;
+                    }
+                    const auto& src = gj.at(section);
                     json current = group;
-                    current.update(gj.at(section));
-                    group = current.get<std::remove_reference_t<decltype(group)>>();
+                    try {
+                        current.update(src);
+                        group = current.get<std::remove_reference_t<decltype(group)>>();
+                        return;
+                    } catch (const nlohmann::json::exception& e) {
+                        LOG_ERROR(Config, "Settings section {} has a value of the wrong type; skipping it ({})",
+                                  section, e.what());
+                    }
+                    // Keep the valid fields of the section and skip only the wrong-typed ones.
+                    json base = json(group);
+                    for (const auto& [key, val] : src.items()) {
+                        if (!base.contains(key))
+                            continue;
+                        json trial = base;
+                        trial[key] = val;
+                        try {
+                            base = json(trial.get<std::remove_reference_t<decltype(group)>>());
+                        } catch (const nlohmann::json::exception& e) {
+                            LOG_ERROR(Config, "Settings {}.{} has the wrong type; it keeps its current value ({})",
+                                      section, key, e.what());
+                        }
+                    }
+                    group = base.get<std::remove_reference_t<decltype(group)>>();
                 };
 
                 mergeGroup(m_general, "General");
