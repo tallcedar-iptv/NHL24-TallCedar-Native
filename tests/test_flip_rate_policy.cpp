@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "core/frame_draw_counter.h"
 #include "video_core/renderer_vulkan/host_passes/flip_rate_policy.h"
 
 using namespace Vulkan::HostPasses::FlipRate;
@@ -107,4 +108,36 @@ TEST(FlipRatePolicy, AutomaticRateOnlyAppliesAt60Hz) {
     for (const uint32_t hz : {30u, 50u, 59u, 61u, 75u, 120u, 144u}) {
         EXPECT_FALSE(AutoRateApplies(hz)) << hz;
     }
+}
+
+// The game is a frame ahead (three display buffers): when one frame is shown the next is already
+// waiting, and the present thread decides about it at once, before any new draw.
+TEST(FlipRatePolicy, HeavyCutsceneWithAFrameAlreadyWaitingStaysAt30) {
+    Policy policy;
+    FrameDrawCounter counter;
+    double now = 0.0;
+    int switches = 0;
+    for (int frame = 0; frame < 300; ++frame) {
+        for (int draw = 0; draw < 1800; ++draw) {
+            counter.Add();
+        }
+        counter.EndFrame();
+        const auto decision = policy.Update(1, counter.LastFrame(), now);
+        switches += decision.switched;
+        now += decision.rate == Rate::Half30 ? 1.0 / 30 : 1.0 / 60;
+    }
+    EXPECT_EQ(policy.Current(), Rate::Half30);
+    EXPECT_EQ(switches, 1);
+}
+
+TEST(FlipRatePolicy, PartOfTheNextFrameDoesNotChangeTheCount) {
+    FrameDrawCounter counter;
+    for (int draw = 0; draw < 500; ++draw) {
+        counter.Add();
+    }
+    EXPECT_EQ(counter.EndFrame(), 500);
+    for (int draw = 0; draw < 400; ++draw) {
+        counter.Add(); // belongs to the next frame
+    }
+    EXPECT_EQ(counter.LastFrame(), 500u);
 }

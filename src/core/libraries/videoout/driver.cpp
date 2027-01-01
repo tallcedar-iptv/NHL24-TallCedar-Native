@@ -783,7 +783,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     flip_when_ready_base, request};
         }
         const double now_s = std::chrono::duration<double>(Clock::now() - thread_start).count();
-        const u32 draws = DebugState.GetFrameDrawCalls();
+        const u32 draws = DebugState.GetLastFrameDrawCalls();
         const auto decision = auto_policy.Update(request, draws, now_s);
         if (decision.switched) {
             LOG_INFO(Lib_VideoOut, "flip_rate_auto: time {:.3f}s request {} draws {} rate {}",
