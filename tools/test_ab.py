@@ -102,6 +102,24 @@ def main():
         ok = 'cannot tell: no frame has a side' in text
         print('variable unset:', 'PASS' if ok else 'FAIL')
         failures += not ok
+    with tempfile.TemporaryDirectory() as d:
+        make(d, 0.10)
+        p = os.path.join(d, 'nhl24_frames.csv')
+        lines = open(p).read().splitlines()
+        with open(p, 'w', newline='\n') as f:   # the second group's column beside an unused first
+            f.write(lines[0].replace(',ab_side', ',ab_side,ab_side2') + '\n')
+            for ln in lines[1:]:
+                head, side = ln.rsplit(',', 1)
+                f.write(f'{head},-1,{side}\n')
+        ab.SIDE = 'ab_side2'
+        try:
+            text = run(d)
+        finally:
+            ab.SIDE = 'ab_side'
+        play = text.split('play (60 Hz')[1].split('\n')[1]
+        ok = 'better with the switch on' in play
+        print('second group:', 'PASS' if ok else 'FAIL')
+        failures += not ok
     print('failures:', failures)
     return failures
 

@@ -6,8 +6,9 @@
 // nhlport: one game as a fair test. NHLPORT_AB=<switch>[,<switch>...][:<seconds>|:play] turns the
 // named switches off and on together, in turn: every <seconds> (60 by default), or with ":play"
 // at every return to play (the game sets 60 Hz again after 30 Hz). The side that is on goes into
-// nhl24_frames.csv (column ab_side: -1 no test, 0 off, 1 on). Unset, every switch keeps its own
-// value. Only switches that are safe to change while the game runs take part (kLiveSwitches);
+// nhl24_frames.csv (column ab_side: -1 no test, 0 off, 1 on). A second group after ';' runs its
+// own test beside the first (column ab_side2), e.g. "A,B:play;C:60". Unset, every switch keeps its
+// own value. Only switches that are safe to change while the game runs take part (kLiveSwitches);
 // any other name is ignored and named once in nhl24_diag.log.
 
 #include <atomic>
@@ -33,8 +34,13 @@ struct Spec {
     bool valid = false; ///< the variable was set and named at least one live switch
 };
 
-/// Parses the value of NHLPORT_AB. Empty or malformed: valid = false.
+/// Parses one group of NHLPORT_AB. Empty or malformed: valid = false.
 Spec ParseSpec(std::string_view value);
+
+inline constexpr int kGroups = 2;
+/// Parses the whole value: up to kGroups groups split by ';'. A switch named in two groups stays
+/// in the first.
+std::vector<Spec> ParseGroups(std::string_view value);
 
 /// Which side is on, from the clock or from the returns to play. Thread safe; lock free.
 class Sides {
@@ -59,31 +65,33 @@ private:
     std::atomic<unsigned> returns{0};
 };
 
-/// Index of a switch in the running test, or -1 (not listed, or NHLPORT_AB unset).
+/// Which group runs this switch (0 or 1), or -1 (not listed, or NHLPORT_AB unset).
 int Slot(std::string_view name);
 
 /// The value a switch has now: its own value without a test, else the test's side.
 inline bool On(int slot, bool own_value);
 
-/// Side now: -1 without a test, 0 off, 1 on.
-int CurrentSide();
+/// Side of a group now: -1 without a test, 0 off, 1 on.
+int CurrentSide(int group = 0);
 
 /// Hooks for the present thread and sceVideoOutSetFlipRate. Cheap when no test runs.
 void Tick(double now_s);
 void OnFlipRate(int rate);
 
-/// The parsed variable (read once), for the log header.
+/// The parsed groups (read once), for the log header. Always kGroups entries.
+const std::vector<Spec>& ActiveGroups();
+/// The first group.
 const Spec& ActiveSpec();
 
 namespace detail {
-extern std::atomic<int> side_now; ///< -1 without a test
+extern std::atomic<int> side_now[kGroups]; ///< -1 without a test
 }
 
 inline bool On(int slot, bool own_value) {
-    if (slot < 0) {
+    if (slot < 0 || slot >= kGroups) {
         return own_value;
     }
-    return detail::side_now.load(std::memory_order_relaxed) == 1;
+    return detail::side_now[slot].load(std::memory_order_relaxed) == 1;
 }
 
 } // namespace AbSwitch

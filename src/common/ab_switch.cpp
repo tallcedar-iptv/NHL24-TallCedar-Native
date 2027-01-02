@@ -9,7 +9,7 @@
 namespace AbSwitch {
 
 namespace detail {
-std::atomic<int> side_now{-1};
+std::atomic<int> side_now[kGroups] = {-1, -1};
 }
 
 namespace {
@@ -30,18 +30,20 @@ bool IsLive(std::string_view name) {
 }
 
 struct Running {
-    Spec spec;
-    std::unique_ptr<Sides> sides;
+    std::vector<Spec> groups;
+    std::unique_ptr<Sides> sides[kGroups];
 };
 
 Running& Get() {
     static Running running = [] {
         Running r;
         const char* value = std::getenv("NHLPORT_AB");
-        r.spec = ParseSpec(value ? value : "");
-        if (r.spec.valid) {
-            r.sides = std::make_unique<Sides>(r.spec);
-            detail::side_now.store(0, std::memory_order_relaxed);
+        r.groups = ParseGroups(value ? value : "");
+        for (int g = 0; g < kGroups; ++g) {
+            if (r.groups[g].valid) {
+                r.sides[g] = std::make_unique<Sides>(r.groups[g]);
+                detail::side_now[g].store(0, std::memory_order_relaxed);
+            }
         }
         return r;
     }();
@@ -88,6 +90,28 @@ Spec ParseSpec(std::string_view value) {
     return spec;
 }
 
+std::vector<Spec> ParseGroups(std::string_view value) {
+    std::vector<Spec> out;
+    size_t start = 0;
+    while (start <= value.size() && static_cast<int>(out.size()) < kGroups) {
+        const size_t semi = value.find(';', start);
+        out.push_back(ParseSpec(value.substr(
+            start, semi == std::string_view::npos ? std::string_view::npos : semi - start)));
+        if (semi == std::string_view::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+    out.resize(kGroups);
+    // a switch in two groups stays in the first
+    for (auto& name : out[0].names) {
+        auto& second = out[1].names;
+        second.erase(std::remove(second.begin(), second.end(), name), second.end());
+    }
+    out[1].valid = out[1].valid && !out[1].names.empty();
+    return out;
+}
+
 void Sides::Tick(double now_s) noexcept {
     if (per_return || now_s < 0) {
         return;
@@ -106,33 +130,47 @@ void Sides::OnFlipRate(int rate) noexcept {
 }
 
 int Slot(std::string_view name) {
-    const auto& names = Get().spec.names;
-    const auto it = std::find(names.begin(), names.end(), name);
-    return it == names.end() ? -1 : static_cast<int>(it - names.begin());
+    const auto& groups = Get().groups;
+    for (int g = 0; g < kGroups; ++g) {
+        const auto& names = groups[g].names;
+        if (groups[g].valid && std::find(names.begin(), names.end(), name) != names.end()) {
+            return g;
+        }
+    }
+    return -1;
 }
 
-int CurrentSide() {
-    return detail::side_now.load(std::memory_order_relaxed);
+int CurrentSide(int group) {
+    return group >= 0 && group < kGroups ? detail::side_now[group].load(std::memory_order_relaxed)
+                                         : -1;
 }
 
 void Tick(double now_s) {
     auto& r = Get();
-    if (r.sides) {
-        r.sides->Tick(now_s);
-        detail::side_now.store(r.sides->Side(), std::memory_order_relaxed);
+    for (int g = 0; g < kGroups; ++g) {
+        if (r.sides[g]) {
+            r.sides[g]->Tick(now_s);
+            detail::side_now[g].store(r.sides[g]->Side(), std::memory_order_relaxed);
+        }
     }
 }
 
 void OnFlipRate(int rate) {
     auto& r = Get();
-    if (r.sides) {
-        r.sides->OnFlipRate(rate);
-        detail::side_now.store(r.sides->Side(), std::memory_order_relaxed);
+    for (int g = 0; g < kGroups; ++g) {
+        if (r.sides[g]) {
+            r.sides[g]->OnFlipRate(rate);
+            detail::side_now[g].store(r.sides[g]->Side(), std::memory_order_relaxed);
+        }
     }
 }
 
+const std::vector<Spec>& ActiveGroups() {
+    return Get().groups;
+}
+
 const Spec& ActiveSpec() {
-    return Get().spec;
+    return Get().groups[0];
 }
 
 } // namespace AbSwitch

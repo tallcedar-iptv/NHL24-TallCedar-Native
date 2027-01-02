@@ -89,8 +89,33 @@ TEST(AbSwitch, UnsetVariableKeepsOwnValues) {
     EXPECT_TRUE(On(slot, true));
     EXPECT_FALSE(On(slot, false));
     EXPECT_EQ(CurrentSide(), -1);
+    EXPECT_EQ(CurrentSide(1), -1);
     Tick(120.0);
     OnFlipRate(1);
     OnFlipRate(0);
     EXPECT_EQ(CurrentSide(), -1);
+    EXPECT_EQ(CurrentSide(1), -1);
+}
+
+TEST(AbSwitch, TwoGroupsRunSideBySide) {
+    const auto groups = ParseGroups(
+        "NHLPORT_TC_KEEP_RETURN,NHLPORT_TC_PARALLEL_COPY:play;NHLPORT_SKIP_SAME_STATE,NHLPORT_GPU_THREAD_PRIORITY:60");
+    ASSERT_EQ(groups.size(), 2u);
+    EXPECT_TRUE(groups[0].valid);
+    EXPECT_TRUE(groups[0].per_return);
+    EXPECT_EQ(groups[0].names.size(), 2u);
+    EXPECT_TRUE(groups[1].valid);
+    EXPECT_FALSE(groups[1].per_return);
+    EXPECT_EQ(groups[1].period_s, 60.0);
+    EXPECT_EQ(groups[1].names.size(), 2u);
+}
+
+TEST(AbSwitch, SwitchInTwoGroupsStaysInTheFirst) {
+    const auto groups = ParseGroups("NHLPORT_SKIP_SAME_STATE:play;NHLPORT_SKIP_SAME_STATE:60");
+    EXPECT_TRUE(groups[0].valid);
+    EXPECT_FALSE(groups[1].valid);
+    const auto one = ParseGroups("NHLPORT_SKIP_SAME_STATE");
+    EXPECT_TRUE(one[0].valid);
+    EXPECT_FALSE(one[1].valid);
+    EXPECT_FALSE(ParseGroups("")[0].valid);
 }

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compares the two sides of an NHLPORT_AB test in one game (nhl24_frames.csv + nhl24_diag.log).
 
-    python tools/ab.py <folder with nhl24_frames.csv and nhl24_diag.log>
+    python tools/ab.py <folder with nhl24_frames.csv and nhl24_diag.log> [--second]
+
+--second reads the second test group (NHLPORT_AB="A:play;B:60", column ab_side2).
 
 Columns are read by name. Frames are compared only against frames of the other side with a similar
 number of draws (bins of 400 draws), separately for play (the game asks for 60 Hz) and for cutscenes
@@ -40,13 +42,17 @@ def flip_rates(diag):
     return out
 
 
+SIDE = 'ab_side'
+
+
 def read_frames(path):
     with open(path, encoding='utf-8', errors='replace', newline='') as f:
         r = csv.reader(f)
         head = next(r)
-        if 'ab_side' not in head:
-            raise SystemExit('this frame log has no ab_side column: it was not written by a build with NHLPORT_AB')
-        ix = {k: head.index(k) for k in ('t_s', 'dt_ms', 'draws', 'gpu_thr_ms', 'file_kb', 'ab_side')}
+        if SIDE not in head:
+            raise SystemExit(f'this frame log has no {SIDE} column: it was not written by a build with NHLPORT_AB')
+        ix = {k: head.index(k) for k in ('t_s', 'dt_ms', 'draws', 'gpu_thr_ms', 'file_kb')}
+        ix['ab_side'] = head.index(SIDE)
         rows = []
         for x in r:
             if len(x) != len(head):
@@ -198,6 +204,10 @@ def main(folder):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    if '--second' in args:
+        args.remove('--second')
+        SIDE = 'ab_side2'
+    if len(args) != 1:
         raise SystemExit(__doc__)
-    main(sys.argv[1])
+    main(args[0])
