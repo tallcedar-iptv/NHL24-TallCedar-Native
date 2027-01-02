@@ -8,6 +8,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "video_core/renderer_vulkan/same_state_filter.h"
 #include "common/assert.h"
 #include "common/enum.h"
 #include "common/hash.h"
@@ -423,6 +424,7 @@ void XfbVelocityPass::SolveCamera(vk::CommandBuffer cmdbuf, const VideoCore::Xfb
             .pBufferInfo = &sums_infos[i],
         };
     }
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *camera_sums_pipeline);
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *camera_sums_layout, 0,
                                 sums_writes);
@@ -458,6 +460,7 @@ void XfbVelocityPass::SolveCamera(vk::CommandBuffer cmdbuf, const VideoCore::Xfb
             .pBufferInfo = &hypotheses_infos[i],
         };
     }
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *camera_hypotheses_pipeline);
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *camera_hypotheses_layout, 0,
                                 hypotheses_writes);
@@ -481,6 +484,7 @@ void XfbVelocityPass::SolveCamera(vk::CommandBuffer cmdbuf, const VideoCore::Xfb
         };
     }
     const std::array<u32, 2> solve_constants = {count, CameraHypothesisCount};
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *camera_solve_pipeline);
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *camera_solve_layout, 0,
                                 solve_writes);
@@ -749,6 +753,7 @@ void XfbVelocityPass::CopyDepth(vk::CommandBuffer cmdbuf, vk::ImageView depth_vi
         },
     };
     const bool multisampled = samples != vk::SampleCountFlagBits::e1;
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
                         multisampled ? *depth_copy_ms_pipeline : *depth_copy_pipeline);
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *depth_copy_layout, 0, writes);
@@ -824,6 +829,7 @@ void XfbVelocityPass::Resolve(vk::CommandBuffer cmdbuf) {
             .pImageInfo = &image_infos[i],
         };
     }
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *resolve_pipeline);
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *resolve_layout, 0, writes);
     cmdbuf.dispatch((size.width + 7) / 8, (size.height + 7) / 8, 1);
@@ -1087,6 +1093,7 @@ void XfbVelocityPass::Render(const VideoCore::XfbCapture& capture, vk::Extent2D 
         };
         const vk::Pipeline pipeline = GetPipeline(key);
         if (pipeline != bound_pipeline) {
+            ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
             cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0,
                                         set_writes);

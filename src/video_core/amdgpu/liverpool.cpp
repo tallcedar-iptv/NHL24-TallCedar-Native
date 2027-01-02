@@ -3,6 +3,8 @@
 
 #include <boost/preprocessor/stringize.hpp>
 
+#include "common/ab_switch.h"
+#include "video_core/amdgpu/gpu_thread_priority.h"
 #include "common/diag_log.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -165,6 +167,15 @@ void Liverpool::ProcessCommands() {
     }
 }
 
+static bool GpuThreadPriorityOn() {
+    static const int slot = AbSwitch::Slot("NHLPORT_GPU_THREAD_PRIORITY");
+    static const bool own = [] {
+        const char* env = std::getenv("NHLPORT_GPU_THREAD_PRIORITY");
+        return env && env[0] == '1';
+    }();
+    return AbSwitch::On(slot, own);
+}
+
 void Liverpool::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
     gpu_id = std::this_thread::get_id();
@@ -172,7 +183,13 @@ void Liverpool::Process(std::stop_token stoken) {
     gpu_tid = gettid();
 #endif
 
+    PriorityLatch priority_latch;
     while (!stoken.stop_requested()) {
+        // nhlport smooth pack, job 4a: NHLPORT_GPU_THREAD_PRIORITY (gpu_thread_priority.h), applied
+        // when it changes, so that an NHLPORT_AB test can switch it while the game runs.
+        if (const bool high = GpuThreadPriorityOn(); priority_latch.Changed(high)) {
+            ApplyGpuThreadPriority(high);
+        }
         {
             std::unique_lock lk{submit_mutex};
             Common::CondvarWait(submit_cv, lk, stoken,

@@ -8,6 +8,7 @@
 
 #include <imgui.h>
 
+#include "video_core/renderer_vulkan/same_state_filter.h"
 #include "imgui_impl_vulkan.h"
 
 #ifndef IM_MAX
@@ -531,6 +532,7 @@ static void SetupRenderState(ImDrawData& draw_data, vk::Pipeline pipeline, vk::C
     VkData* bd = GetBackendData();
 
     // Bind pipeline:
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
 
     // Bind Vertex And Index Buffer:

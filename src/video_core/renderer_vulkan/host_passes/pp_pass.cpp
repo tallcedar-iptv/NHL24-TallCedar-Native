@@ -1,6 +1,7 @@
 //  SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 //  SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "video_core/renderer_vulkan/same_state_filter.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 
 #include "common/assert.h"
@@ -231,6 +232,7 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         },
     };
 
+    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
 
     const std::array viewports = {

@@ -35,6 +35,8 @@ set(SMOOTH_TEST_SOURCES
     test_ab_switch.cpp
     test_smooth_tc.cpp
     test_spin_watch.cpp
+    ${CMAKE_SOURCE_DIR}/src/video_core/amdgpu/gpu_thread_priority.cpp
+    test_smooth_draw.cpp
 )
 
 set(SETTINGS_TEST_SOURCES
