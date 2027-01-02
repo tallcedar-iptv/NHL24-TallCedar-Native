@@ -253,3 +253,18 @@ TEST(ParallelCopy, ManyCallersAtOnceAllFinish) {
     }
     EXPECT_EQ(ok.load(), 80);
 }
+
+// tools/burst_report.py reads this line; keep the two in step.
+TEST(BurstProbe, SummaryLineFormat) {
+    Burst::Summary s;
+    s.frame = 1000;
+    s.images = 80;
+    s.bytes = 250ull << 20;
+    s.bytes_by_why[int(Burst::Why::NewAfterGc)] = 240ull << 20;
+    s.bytes_by_why[int(Burst::Why::CpuWrite)] = 10ull << 20;
+    s.same_bytes = 240ull << 20;
+    s.same_images = 77;
+    EXPECT_EQ(Burst::FormatSummary(s),
+              "gpu frame 1000: 80 images 250 MB; MB by reason: new-after-gc 240 cpu-write 10; same "
+              "content uploaded in the last 300 s: 240 MB in 77 images");
+}
