@@ -4,6 +4,8 @@ To download and run the emulator, see the [README](../README.md).
 
 ## Version history
 
+**v1.1.9:** aims at the freeze at the puck drop and at drops in busy shots, each behind a switch that is off until a game has shown that it helps (`NHLPORT_TC_KEEP_RETURN`, `NHLPORT_TC_PARALLEL_COPY`, `NHLPORT_GPU_THREAD_PRIORITY`). The log says which textures load in a freeze and which thread runs wild. 
+
 **v1.1.8:** automatic frame rate, off by default (`flip_rate_auto` under `GPU` in `user\config.json`). The game asks for 30 FPS in menus and cutscenes alike. With this on and a limit of 60, light frames (600 draws or fewer) are shown at full speed and heavy ones (800 or more) at a steady 30; between the two nothing changes, and a switch waits 0.3 seconds. Play, where the game asks for 60, is never slowed down. With another limit it does nothing and the two older settings decide. A setting of the wrong type in `config.json` is skipped with a line in the log instead of ending the start. None of this has been checked in the game yet.
 
 **v1.1.7:** when video memory is full, game buffers go to system memory (slower) instead of ending the game. The game closes with a reason in the log when the graphics card finishes nothing for 30 seconds, and after a fatal error the program ends within 5 seconds. `NHLPORT_RENDER_RES` draws the game at another size (experimental). Ideas and parts of the code come from NHL24PC V3.2 by LEVASTAK. Every change has a switch, see "New in 1.1.7". None of this has been checked in the game yet.
@@ -24,7 +26,7 @@ To download and run the emulator, see the [README](../README.md).
 
 The `release\` folder contains the Windows build for download:
 
-- `nhl24.exe` — **NHL24 PC v1.1.8**, 61,346,816 bytes, SHA-256 `9f59bd57a4917edad97badd47c2566286745622ff82e90f7715a782af0e1408a` (FileVersion 1.1.8.0)
+- `nhl24.exe` — **NHL24 PC v1.1.9**, 61,410,816 bytes, SHA-256 `e415c1c9eb65ee1357af9184f31227ab35cb03815cffbeaed17db2f81c159cea` (FileVersion 1.1.9.0)
 - `launcher.exe`, `bbport_dlss.dll`, `nvngx_dlss.dll`, `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 - `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 - `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
