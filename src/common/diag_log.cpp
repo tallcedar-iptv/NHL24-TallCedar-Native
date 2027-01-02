@@ -38,6 +38,8 @@
 #include "common/diag_log.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/spin_watch.h"
+#include "common/thread_probe.h"
 #include "common/thread.h"
 #include "video_core/perf_counters.h"
 
@@ -283,6 +285,7 @@ struct State {
     std::mutex kt_mutex;
     std::vector<KeyThread> key_threads;
     std::vector<ThreadSample> thread_samples; ///< sampler-owned
+    SpinWatch spin_watch;                     ///< sampler-owned (smooth pack, job 3)
     Clock::time_point last_thread_sample{};
 
     // GPU timeline.
@@ -382,6 +385,23 @@ u8 SlotFor(std::string_view name, bool& is_key) {
     return 0;
 }
 
+/// nhlport smooth pack, job 3: the watchman. Off with NHLPORT_SPIN_WATCH=0.
+bool SpinWatchOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("NHLPORT_SPIN_WATCH");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
+/// One entry for a thread that stayed above 90% of a core for 30 s (sampler thread).
+void ReportSpinner(State& s, u32 tid, const std::string& name, double pct) {
+    WriteStamped(s, "watchman",
+                 fmt::format("thread {} \"{}\" above {:g}% of a core for {:g} s (now {:.0f}%): {}", tid,
+                             name, SpinWatch::kPercent, SpinWatch::kSeconds, pct,
+                             DescribeThread(tid)));
+}
+
 #ifdef _WIN32
 u64 FileTimeTo100ns(const FILETIME& ft) {
     return (u64(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
@@ -470,6 +490,7 @@ void SampleThreads(State& s) {
         if (GetExitCodeThread(t.handle, &code) && code != STILL_ACTIVE) {
             t.alive = false;
             t.pct = 0;
+            s.spin_watch.Forget(t.tid);
             continue;
         }
         if (t.generic_name) {
@@ -483,6 +504,9 @@ void SampleThreads(State& s) {
         const u64 cpu = ThreadCpu100ns(t.handle);
         t.pct = interval > 0 ? double(cpu - t.cpu_100ns) / (interval * 1e7) * 100.0 : 0.0;
         t.cpu_100ns = cpu;
+        if (SpinWatchOn() && s.spin_watch.Update(t.tid, t.pct, interval)) {
+            ReportSpinner(s, t.tid, t.name, t.pct);
+        }
     }
 
     // Key threads for the per-frame columns.
@@ -665,6 +689,9 @@ void SampleThreads(State& s) {
                             ? double(cpu - existing->cpu_100ns) / (interval * 1e7) * 100.0
                             : 0.0;
         existing->cpu_100ns = cpu;
+        if (SpinWatchOn() && s.spin_watch.Update(tid, existing->pct, interval)) {
+            ReportSpinner(s, tid, existing->name, existing->pct);
+        }
     }
 
     std::vector<KeyThread> keys;

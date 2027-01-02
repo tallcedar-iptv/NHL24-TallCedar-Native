@@ -30,9 +30,11 @@ set(SMOOTH_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/common/ab_switch.cpp
     ${CMAKE_SOURCE_DIR}/src/common/parallel_copy.cpp
     ${CMAKE_SOURCE_DIR}/src/video_core/texture_cache/burst_probe.cpp
+    ${CMAKE_SOURCE_DIR}/src/common/thread_probe.cpp
     stubs/thread_name_stub.cpp
     test_ab_switch.cpp
     test_smooth_tc.cpp
+    test_spin_watch.cpp
 )
 
 set(SETTINGS_TEST_SOURCES

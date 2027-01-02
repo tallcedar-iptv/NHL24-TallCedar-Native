@@ -794,6 +794,9 @@ set(COMMON src/common/logging/classes.cpp
            src/common/ab_switch.h
            src/common/parallel_copy.cpp
            src/common/parallel_copy.h
+           src/common/spin_watch.h
+           src/common/thread_probe.cpp
+           src/common/thread_probe.h
            src/common/aes.h
            src/common/alignment.h
            src/common/arch.h
