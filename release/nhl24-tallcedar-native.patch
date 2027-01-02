@@ -358,7 +358,7 @@ index 1c8516a7..00000000
 -} // namespace Example
 -```
 diff --git a/README.md b/README.md
-index 5541a0a8..7b964abc 100644
+index 5541a0a8..f8741b9e 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,411 +1,39 @@
@@ -766,7 +766,7 @@ index 5541a0a8..7b964abc 100644
 +| Uses system memory when the graphics card is full, instead of closing the game | TallCedar-Native, with ideas and code from NHL24PC V3.2 by LEVASTAK |
  
 -Staršie zmeny sú v [poznámkach k vydaniam](https://github.com/HajDEO/nhl24pc/releases).
-+The automatic frame rate of 1.1.8 and the changes of 1.1.9 have not been tested in the game yet.
++1.1.9 was played for a 24-minute session on an RTX 5050 laptop card. The automatic frame rate of 1.1.8 has not been tested in the game yet.
  
 -**Hranie:** stiahnite `NHL24-PC-v0.9.5.zip` z [posledného vydania](https://github.com/HajDEO/nhl24pc/releases/latest)
 -(alebo repozitár cez Code → Download ZIP a prejdite do priečinka `release`), rozbaľte ho
@@ -1292,7 +1292,7 @@ index ef38ed60..9b79afcf 100755
  SCRIPT_ROOT = core.ROOT
 diff --git a/documents/TALLCEDAR-NATIVE.md b/documents/TALLCEDAR-NATIVE.md
 new file mode 100644
-index 00000000..b7fdc779
+index 00000000..01532c1a
 --- /dev/null
 +++ b/documents/TALLCEDAR-NATIVE.md
 @@ -0,0 +1,70 @@
@@ -1302,7 +1302,7 @@ index 00000000..b7fdc779
 +
 +## Version history
 +
-+**v1.1.9:** aims at the freeze at the puck drop and at drops in busy shots, each behind a switch that is off until a game has shown that it helps (`NHLPORT_TC_KEEP_RETURN`, `NHLPORT_TC_PARALLEL_COPY`, `NHLPORT_GPU_THREAD_PRIORITY`). The log says which textures load in a freeze and which thread runs wild. 
++**v1.1.9:** large textures are copied with a few helper threads, so the drawing thread waits less in the freeze at a camera cut and the puck drop. In the test game of 2 January 2027 that copying took a third less time. The freeze should be a little shorter, but it is not gone. `NHLPORT_TC_PARALLEL_COPY=0` turns it off. Two other switches made no difference in that game and stay off (`NHLPORT_TC_KEEP_RETURN`, `NHLPORT_GPU_THREAD_PRIORITY`). The log says which textures load in a freeze and which thread runs wild. 
 +
 +**v1.1.8:** automatic frame rate, off by default (`flip_rate_auto` under `GPU` in `user\config.json`). The game asks for 30 FPS in menus and cutscenes alike. With this on and a limit of 60, light frames (600 draws or fewer) are shown at full speed and heavy ones (800 or more) at a steady 30; between the two nothing changes, and a switch waits 0.3 seconds. Play, where the game asks for 60, is never slowed down. With another limit it does nothing and the two older settings decide. A setting of the wrong type in `config.json` is skipped with a line in the log instead of ending the start. None of this has been checked in the game yet.
 +
@@ -1324,7 +1324,7 @@ index 00000000..b7fdc779
 +
 +The `release\` folder contains the Windows build for download:
 +
-+- `nhl24.exe` — **NHL24 PC v1.1.9**, 61,410,816 bytes, SHA-256 `e415c1c9eb65ee1357af9184f31227ab35cb03815cffbeaed17db2f81c159cea` (FileVersion 1.1.9.0)
++- `nhl24.exe` — **NHL24 PC v1.1.9**, 61,395,968 bytes, SHA-256 `2050d5ec000289e6a65b6c09f809982e1c84d7c514e6d2450b067972a29734b0` (FileVersion 1.1.9.0)
 +- `launcher.exe`, `bbport_dlss.dll`, `nvngx_dlss.dll`, `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 +- `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 +- `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
@@ -19449,7 +19449,7 @@ index a951a10f..c2bae606 100644
  
          Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
 diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
-index a626dab0..60ed598d 100644
+index a626dab0..cabf4d21 100644
 --- a/src/video_core/buffer_cache/buffer_cache.cpp
 +++ b/src/video_core/buffer_cache/buffer_cache.cpp
 @@ -2,6 +2,7 @@
@@ -19701,19 +19701,20 @@ index a626dab0..60ed598d 100644
      SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
      if (is_written) {
          gpu_modified_ranges.Add(device_addr, size);
-@@ -417,13 +599,33 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+@@ -417,13 +599,34 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
      return {arena, arena->Offset(device_addr)};
  }
  
-+// nhlport smooth pack, job 2: NHLPORT_TC_PARALLEL_COPY=1 copies a texture of 1 MB or more from
-+// game memory with a few helper threads beside the drawing thread (Common::ParallelCopy). Same
-+// bytes, same order of work on the GPU; only the time the drawing thread spends copying changes.
-+// Off by default; may take part in an NHLPORT_AB test.
++// nhlport smooth pack, job 2: a texture of 1 MB or more is copied from game memory with a few
++// helper threads beside the drawing thread (Common::ParallelCopy). Same bytes, same order of work
++// on the GPU; only the time the drawing thread spends copying changes. On since the test game of
++// 2 January 2027: a third less copying time in the frames of a puck drop (7.6 against 11.3 ms per
++// 100 MB). NHLPORT_TC_PARALLEL_COPY=0 turns it off; it may take part in an NHLPORT_AB test.
 +static bool ParallelCopyOn() {
 +    static const int slot = AbSwitch::Slot("NHLPORT_TC_PARALLEL_COPY");
 +    static const bool own = [] {
 +        const char* env = std::getenv("NHLPORT_TC_PARALLEL_COPY");
-+        return env && env[0] == '1';
++        return !(env && env[0] == '0');
 +    }();
 +    return AbSwitch::On(slot, own);
 +}
@@ -19736,7 +19737,7 @@ index a626dab0..60ed598d 100644
      staging.Flush();
      return {staging.buffer, staging.offset};
  }
-@@ -437,6 +639,7 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
+@@ -437,6 +640,7 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
  }
  
  void BufferCache::SynchronizeDmaBuffers() {
@@ -19744,7 +19745,7 @@ index a626dab0..60ed598d 100644
      fault_process_pending = true;
      for (const auto& range : resident_ranges) {
          const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
-@@ -500,7 +703,33 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+@@ -500,7 +704,33 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
      return new_arena;
  }
  
@@ -19778,7 +19779,7 @@ index a626dab0..60ed598d 100644
      u32 resident_blocks{};
      IntervalList bind_ranges;
      resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
-@@ -512,15 +741,23 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
+@@ -512,15 +742,23 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
          return;
      }
  
@@ -19811,7 +19812,7 @@ index a626dab0..60ed598d 100644
  
      boost::container::small_vector<vk::BufferCopy, 8> copies;
      const auto staging =
-@@ -560,6 +797,71 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
+@@ -560,6 +798,71 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
      runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
  }
  
@@ -19883,7 +19884,7 @@ index a626dab0..60ed598d 100644
  bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
                                      bool is_written, bool is_texel_buffer) {
      boost::container::small_vector<vk::BufferCopy, 4> copies;
-@@ -608,13 +910,22 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
+@@ -608,13 +911,22 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
              // of the HTile case above.
              const bool cleared = texture_cache.IsMetaCleared(device_addr, 0);
              const u32 cmask_fill = cleared ? 0u : 0xffffffffu;
@@ -19909,7 +19910,7 @@ index a626dab0..60ed598d 100644
              }
              return true;
          } else {
-@@ -630,10 +941,19 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
+@@ -630,10 +942,19 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
      const VAddr image_end = image_addr + image.info.guest_size;
      // The image lookup works in 256-byte buckets, so a neighbouring texel buffer can hit an
      // image it does not touch. A view starting inside the image tiles the whole image in place.
@@ -19929,7 +19930,7 @@ index a626dab0..60ed598d 100644
          if (!arena->IsInBounds(image_addr, image.info.guest_size)) {
              return false;
          }
-@@ -672,6 +992,7 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
+@@ -672,6 +993,7 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
  }
  
  void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
@@ -19937,7 +19938,7 @@ index a626dab0..60ed598d 100644
      if (pending_binds.empty()) {
          return;
      }
-@@ -690,13 +1011,25 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
+@@ -690,13 +1012,25 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
      const u64 signal_tick = memory_semaphore.NextTick();
      const auto signal_sema = memory_semaphore.Handle();
  
@@ -19963,7 +19964,7 @@ index a626dab0..60ed598d 100644
          .bufferBindCount = static_cast<u32>(buffer_binds.size()),
          .pBufferBinds = buffer_binds.data(),
          .signalSemaphoreCount = 1u,
-@@ -704,8 +1037,16 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
+@@ -704,8 +1038,16 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
      };
  
      info.AddWait(signal_sema, signal_tick);

@@ -17,7 +17,7 @@ one Tallcedar-native build:
 
 The `release\` folder contains the Windows build for download:
 
-- `nhl24.exe` — **NHL24 PC v1.1.9**, 61,410,816 bytes, SHA-256 `e415c1c9eb65ee1357af9184f31227ab35cb03815cffbeaed17db2f81c159cea` (FileVersion 1.1.9.0)
+- `nhl24.exe` — **NHL24 PC v1.1.9**, 61,395,968 bytes, SHA-256 `2050d5ec000289e6a65b6c09f809982e1c84d7c514e6d2450b067972a29734b0` (FileVersion 1.1.9.0)
 - `launcher.exe`, `bbport_dlss.dll`, `nvngx_dlss.dll`, `msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 - `user\config.json`, `user\input_config\`, `user\patches\nhl24.xml`
 - `LICENSE`, `LICENSES\`, `README.md`, `README.txt`, `tallcedar-native.txt`, `nhl24-tallcedar-native.patch`
