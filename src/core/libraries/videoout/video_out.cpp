@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/ab_switch.h"
 #include "common/diag_log.h"
 #include "common/assert.h"
 #include "common/elf_info.h"
@@ -144,6 +145,7 @@ s32 PS4_SYSV_ABI sceVideoOutSetFlipRate(s32 handle, s32 rate) {
     LOG_TRACE(Lib_VideoOut, "called");
     Diag::Eventf("videoout", "sceVideoOutSetFlipRate {} (0 = 60 Hz, 1 = 30 Hz, 2 = 20 Hz)", rate);
     driver->GetPort(handle)->flip_rate = rate;
+    AbSwitch::OnFlipRate(rate);
     return ORBIS_OK;
 }
 

@@ -34,6 +34,7 @@
 #include <unistd.h>
 #endif
 
+#include "common/ab_switch.h"
 #include "common/diag_log.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -357,7 +358,8 @@ constexpr const char* FramesHeader =
     "tc_expand,tc_depth_rec,tc_overlap,tc_incompat,cpu_inval,cp_inval,gpu_inval,refresh,"
     "refresh_kb,streamed,snapshots,scene_w,scene_h,rt_sizes,render_passes,vo_w,vo_h,win_w,win_h,"
     "flip_pending,file_reads,file_kb,audio_out,audio_wait_ms,cpu_ms,gpu_thr_ms,present_ms,sim_ms,"
-    "render_ms,jobs_ms,page_faults,cs_meta_clear,cs_image_copy,cs_image_clear,cs_hle,flags";
+    "render_ms,jobs_ms,page_faults,cs_meta_clear,cs_image_copy,cs_image_clear,cs_hle,flags,"
+    "ab_side,up_copy_ms,up_create_ms,up_detile_ms,up_upload_ms,up_wait_ms";
 
 u8 SlotFor(std::string_view name, bool& is_key) {
     is_key = true;
@@ -1304,7 +1306,7 @@ void Init() {
         "NHLPORT_GPU_CLOCK",   "NHLPORT_READBACK_DRAIN", "NHLPORT_STREAMED",
         "NHLPORT_MIP_MEMO",    "NHLPORT_GPU_INVAL_SMALL", "NHLPORT_META_ERASE",
         "NHLPORT_WRITEDATA_FAULT", "NHLPORT_VTX_KILL",   "NHLPORT_DIAG_FRAMES",
-        "NHLPORT_DIAG_INTERVAL", "NHLPORT_VRAM_GC",
+        "NHLPORT_DIAG_INTERVAL", "NHLPORT_VRAM_GC", "NHLPORT_AB",
     };
     std::string env_line;
     for (const char* name : env_names) {
@@ -1313,6 +1315,20 @@ void Init() {
         }
     }
     WriteLine(s, fmt::format("# environment overrides:{}", env_line.empty() ? " none" : env_line));
+    if (const auto& ab = AbSwitch::ActiveSpec(); ab.valid || !ab.rejected.empty()) {
+        std::string names, rejected;
+        for (const auto& n : ab.names) {
+            names += " " + n;
+        }
+        for (const auto& n : ab.rejected) {
+            rejected += " " + n;
+        }
+        WriteLine(s, fmt::format("# a/b test:{} {}; not safe to change while running, left as set:{}",
+                                 names.empty() ? " none" : names,
+                                 ab.per_return ? std::string{"switch at every return to play"}
+                                               : fmt::format("switch every {:g} s", ab.period_s),
+                                 rejected.empty() ? " none" : rejected));
+    }
     WriteLine(s, "# frame flags: S stutter (dt > 2.5x median or > 100 ms), C pipeline/shader compile, "
                  "W gpu stall > 2 ms, R scene resolution changed, X >= 20 images created, "
                  "I >= 50 invalidations, F >= 512 KB file reads, G gpu busy >= 90% of frame, "
@@ -1754,6 +1770,16 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
         }
     }
     const bool marker = s.marker_flag.exchange(0, std::memory_order_relaxed) != 0;
+    AbSwitch::Tick(t_s);
+    const int ab_side = AbSwitch::CurrentSide();
+    const auto take_ms = [](std::atomic<u64>& ns) {
+        return double(ns.exchange(0, std::memory_order_relaxed)) / 1e6;
+    };
+    const double up_copy_ms = take_ms(C::up_copy_ns);
+    const double up_create_ms = take_ms(C::up_create_ns);
+    const double up_detile_ms = take_ms(C::up_detile_ns);
+    const double up_upload_ms = take_ms(C::up_upload_ns);
+    const double up_wait_ms = take_ms(C::up_wait_ns);
 
     s.prev_frame = cur;
     s.prev_proc_100ns = proc_100ns;
@@ -1840,7 +1866,7 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
                        "{},{:.3f},{:.2f},{},{},{},{},{},{},{},{},{:.2f},{},{:.2f},{},{:.2f},{},{},{:.2f},{},"
                        "{},{},{:.2f},{:.2f},{:.2f},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},"
                        "{},{},{},{},{},{},{},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{},{},{},"
-                       "{},{},{}\n",
+                       "{},{},{},{},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}\n",
                        frame_no, t_s, dt_ms, cur.gpu_frame, d(&Counters::gfx_submits),
                        d(&Counters::asc_submits), d(&Counters::draws), d(&Counters::dispatches),
                        d(&Counters::skip_nopipe), d(&Counters::skip_bind), d(&Counters::pipes), pipe_ms,
@@ -1857,7 +1883,8 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
                        d(&Counters::audio_out), audio_wait_ms, cpu_ms, key_ms[SlotGpu],
                        key_ms[SlotPresent], key_ms[SlotSim], key_ms[SlotRender], key_ms[SlotJobs],
                        pf_delta, d(&Counters::cs_meta_clear), d(&Counters::cs_image_copy),
-                       d(&Counters::cs_image_clear), d(&Counters::cs_hle), flags);
+                       d(&Counters::cs_image_clear), d(&Counters::cs_hle), flags, ab_side,
+                       up_copy_ms, up_create_ms, up_detile_ms, up_upload_ms, up_wait_ms);
         std::scoped_lock lk{s.frame_mutex};
         s.frames_buf += row;
     }

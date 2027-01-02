@@ -77,6 +77,14 @@ inline std::atomic<u64> frame_wait_ns{0};       ///< time PrepareFrame waited fo
 inline std::atomic<u64> guest_sleeps{0};        ///< guest nanosleep/usleep calls
 inline std::atomic<u64> guest_sleep_req_ns{0};  ///< time the guest asked to sleep
 inline std::atomic<u64> guest_sleep_over_ns{0}; ///< time slept beyond what was asked
+// Time inside texture uploads (GPU thread), taken and reset by each frame row. Counted only while
+// the log is on: processor copy from guest memory, image creation, detiling, recording the upload,
+// and waiting for the GPU during a refresh.
+inline std::atomic<u64> up_copy_ns{0};
+inline std::atomic<u64> up_create_ns{0};
+inline std::atomic<u64> up_detile_ns{0};
+inline std::atomic<u64> up_upload_ns{0};
+inline std::atomic<u64> up_wait_ns{0};
 
 inline void StoreMax(std::atomic<u64>& max, u64 value) {
     u64 cur = max.load(std::memory_order_relaxed);

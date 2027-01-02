@@ -790,6 +790,8 @@ set(COMMON src/common/logging/classes.cpp
            src/common/logging/log_file_sink.h
            src/common/diag_log.cpp
            src/common/diag_log.h
+           src/common/ab_switch.cpp
+           src/common/ab_switch.h
            src/common/aes.h
            src/common/alignment.h
            src/common/arch.h

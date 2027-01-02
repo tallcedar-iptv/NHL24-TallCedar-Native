@@ -22,6 +22,13 @@ set(TEST_TARGETS
     shadps4_patch_safety_test
     shadps4_frame_gen_policy_test
     shadps4_flip_rate_policy_test
+    shadps4_smooth_test
+)
+
+# nhlport smooth pack: switches and helpers that run without the game or a GPU.
+set(SMOOTH_TEST_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/common/ab_switch.cpp
+    test_ab_switch.cpp
 )
 
 set(SETTINGS_TEST_SOURCES
@@ -178,6 +185,7 @@ add_executable(shadps4_gcn_test ${GCN_TEST_SOURCES})
 add_executable(shadps4_patch_safety_test test_patch_safety.cpp)
 add_executable(shadps4_frame_gen_policy_test test_frame_gen_policy.cpp)
 add_executable(shadps4_flip_rate_policy_test test_flip_rate_policy.cpp)
+add_executable(shadps4_smooth_test ${SMOOTH_TEST_SOURCES})
 
 foreach(t ${TEST_TARGETS})
     target_include_directories(${t} PRIVATE
@@ -220,6 +228,7 @@ target_link_libraries(shadps4_gcn_test PRIVATE
 target_link_libraries(shadps4_patch_safety_test PRIVATE GTest::gtest_main)
 target_link_libraries(shadps4_frame_gen_policy_test PRIVATE GTest::gtest_main)
 target_link_libraries(shadps4_flip_rate_policy_test PRIVATE GTest::gtest_main)
+target_link_libraries(shadps4_smooth_test PRIVATE GTest::gtest_main)
 
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR
     CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")

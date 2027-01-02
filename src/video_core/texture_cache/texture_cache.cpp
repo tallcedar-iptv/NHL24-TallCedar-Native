@@ -2574,8 +2574,17 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (desc.type == BindingType::Texture || desc.type == BindingType::Storage) {
             ApplyRememberedMips(new_info);
         }
+        const auto create_start = Diag::Enabled() ? std::chrono::steady_clock::now()
+                                                  : std::chrono::steady_clock::time_point{};
         image_id = slot_images.Insert(instance, runtime, slot_image_views, new_info);
         RegisterImage(image_id);
+        if (create_start != std::chrono::steady_clock::time_point{}) {
+            Diag::C::up_create_ns.fetch_add(
+                u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - create_start)
+                        .count()),
+                std::memory_order_relaxed);
+        }
     }
 
     VideoCore::Perf::current_request = nullptr;
@@ -2828,8 +2837,20 @@ void TextureCache::RefreshImage(Image& image) {
     scheduler.EndRendering();
 
     const u64 guest_key = MayProbeImage(image) ? GuestContentKey(image) : 0;
+    // nhlport: time of each part of the upload for the frame log (job 1). The wait is the GPU
+    // thread's stall time during the refresh; it is also inside the part where it happened.
+    using UpClock = std::chrono::steady_clock;
+    const bool timed = Diag::Enabled();
+    const auto up_add = [](std::atomic<u64>& to, UpClock::time_point from, UpClock::time_point to_t) {
+        to.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(to_t - from).count()),
+                     std::memory_order_relaxed);
+    };
+    const u64 stall_before =
+        timed ? VideoCore::Perf::gpu_stall_ns.load(std::memory_order_relaxed) : 0;
+    const auto t_copy = timed ? UpClock::now() : UpClock::time_point{};
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    const auto t_detile = timed ? UpClock::now() : UpClock::time_point{};
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
@@ -2837,7 +2858,16 @@ void TextureCache::RefreshImage(Image& image) {
 
     Diag::C::tc_refresh.fetch_add(1, std::memory_order_relaxed);
     Diag::C::tc_refresh_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
+    const auto t_upload = timed ? UpClock::now() : UpClock::time_point{};
     runtime.UploadImage(&image, buffer, image_copies);
+    if (timed) {
+        const auto t_end = UpClock::now();
+        up_add(Diag::C::up_copy_ns, t_copy, t_detile);
+        up_add(Diag::C::up_detile_ns, t_detile, t_upload);
+        up_add(Diag::C::up_upload_ns, t_upload, t_end);
+        const u64 stall_after = VideoCore::Perf::gpu_stall_ns.load(std::memory_order_relaxed);
+        Diag::C::up_wait_ns.fetch_add(stall_after - stall_before, std::memory_order_relaxed);
+    }
     ApplyPortraitOverride(image);
     ApplyTextureOverride(image, guest_key);
     DumpImageToDisk(image);
