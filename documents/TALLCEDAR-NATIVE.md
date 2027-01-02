@@ -4,7 +4,7 @@ To download and run the emulator, see the [README](../README.md).
 
 ## Version history
 
-**v1.1.9:** aims at the freeze at the puck drop and at drops in busy shots, each behind a switch that is off until a game has shown that it helps (`NHLPORT_TC_KEEP_RETURN`, `NHLPORT_TC_PARALLEL_COPY`, `NHLPORT_GPU_THREAD_PRIORITY`). The log says which textures load in a freeze and which thread runs wild. 
+**v1.1.9:** large textures are copied with a few helper threads, so the drawing thread waits less in the freeze at a camera cut and the puck drop. In the test game of 2 January 2027 that copying took a third less time; the freeze is shorter but not gone. `NHLPORT_TC_PARALLEL_COPY=0` turns it off. Two other switches made no difference in that game and stay off (`NHLPORT_TC_KEEP_RETURN`, `NHLPORT_GPU_THREAD_PRIORITY`). The log says which textures load in a freeze and which thread runs wild. 
 
 **v1.1.8:** automatic frame rate, off by default (`flip_rate_auto` under `GPU` in `user\config.json`). The game asks for 30 FPS in menus and cutscenes alike. With this on and a limit of 60, light frames (600 draws or fewer) are shown at full speed and heavy ones (800 or more) at a steady 30; between the two nothing changes, and a switch waits 0.3 seconds. Play, where the game asks for 60, is never slowed down. With another limit it does nothing and the two older settings decide. A setting of the wrong type in `config.json` is skipped with a line in the log instead of ending the start. None of this has been checked in the game yet.
 

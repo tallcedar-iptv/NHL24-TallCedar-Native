@@ -599,15 +599,16 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     return {arena, arena->Offset(device_addr)};
 }
 
-// nhlport smooth pack, job 2: NHLPORT_TC_PARALLEL_COPY=1 copies a texture of 1 MB or more from
-// game memory with a few helper threads beside the drawing thread (Common::ParallelCopy). Same
-// bytes, same order of work on the GPU; only the time the drawing thread spends copying changes.
-// Off by default; may take part in an NHLPORT_AB test.
+// nhlport smooth pack, job 2: a texture of 1 MB or more is copied from game memory with a few
+// helper threads beside the drawing thread (Common::ParallelCopy). Same bytes, same order of work
+// on the GPU; only the time the drawing thread spends copying changes. On since the test game of
+// 2 January 2027: a third less copying time in the frames of a puck drop (7.6 against 11.3 ms per
+// 100 MB). NHLPORT_TC_PARALLEL_COPY=0 turns it off; it may take part in an NHLPORT_AB test.
 static bool ParallelCopyOn() {
     static const int slot = AbSwitch::Slot("NHLPORT_TC_PARALLEL_COPY");
     static const bool own = [] {
         const char* env = std::getenv("NHLPORT_TC_PARALLEL_COPY");
-        return env && env[0] == '1';
+        return !(env && env[0] == '0');
     }();
     return AbSwitch::On(slot, own);
 }

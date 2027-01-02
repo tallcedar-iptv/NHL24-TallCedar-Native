@@ -27,7 +27,7 @@ You need 64-bit Windows and a CPU with AVX2 (Intel Haswell, AMD Excavator, or ne
 | Automatic frame rate: menus at 60, heavy cutscenes at 30 (off by default) | TallCedar-Native |
 | Uses system memory when the graphics card is full, instead of closing the game | TallCedar-Native, with ideas and code from NHL24PC V3.2 by LEVASTAK |
 
-The automatic frame rate of 1.1.8 and the changes of 1.1.9 have not been tested in the game yet.
+1.1.9 was played for a 24-minute session on an RTX 5050 laptop card. The automatic frame rate of 1.1.8 has not been tested in the game yet.
 
 ## More
 
