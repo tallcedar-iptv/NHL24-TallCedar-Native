@@ -198,6 +198,9 @@ public:
     u64 reclaim_check_tick{};  ///< nhlport: last GC tick that looked at reclaiming this image
     u64 gpu_write_tick{};      ///< nhlport: last GC tick this image was bound for writing
     u64 buffer_write_tick{};   ///< nhlport: last GC tick a GPU buffer write overlapped this image
+    u32 keep_mark{};           ///< nhlport: return to play right after which it was used (KeepPolicy)
+    u32 uploads{};             ///< nhlport: uploads from guest memory so far (burst probe)
+    u64 upload_fp{};           ///< nhlport: content fingerprint at the last upload (burst probe)
 
     struct {
         u32 texture : 1;

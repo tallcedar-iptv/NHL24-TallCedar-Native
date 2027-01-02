@@ -792,6 +792,8 @@ set(COMMON src/common/logging/classes.cpp
            src/common/diag_log.h
            src/common/ab_switch.cpp
            src/common/ab_switch.h
+           src/common/parallel_copy.cpp
+           src/common/parallel_copy.h
            src/common/aes.h
            src/common/alignment.h
            src/common/arch.h
@@ -1249,6 +1251,9 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/texture_cache/sampler.cpp
                src/video_core/texture_cache/sampler.h
                src/video_core/texture_cache/texture_cache.cpp
+               src/video_core/texture_cache/burst_probe.cpp
+               src/video_core/texture_cache/burst_probe.h
+               src/video_core/texture_cache/keep_policy.h
                src/video_core/texture_cache/texture_cache.h
                src/video_core/texture_cache/tile_manager.cpp
                src/video_core/texture_cache/tile_manager.h

@@ -37,6 +37,8 @@ inline std::atomic<u64> readback_tick_old{0};   ///< ... and already submitted e
 inline std::atomic<u64> gpu_inval_skipped{0};   ///< small buffer writes into live targets not treated as image data
 inline std::atomic<u64> streamed_images{0};     ///< images switched to per-frame upload (CPU streamed)
 inline std::atomic<u64> tc_alias_pick{0};      ///< FindImage: several exact-match candidates at one address
+inline std::atomic<u32> return_epoch{0};  ///< returns to play so far (60 Hz asked after 30 Hz)
+inline std::atomic<u64> return_frame{0};  ///< GPU frame of the last return to play
 inline std::atomic<u64> tc_target_copy{0};     ///< left overlap: bound target copied into the merged image
 inline thread_local u32 current_pm4 = 0xffffffffu; ///< PM4 opcode being processed on this thread
 inline std::atomic<u32> draw_trace{0};  ///< per-draw / image lifetime logging active (frame trace)

@@ -15,6 +15,8 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "common/ab_switch.h"
+#include "common/parallel_copy.h"
 #include "video_core/perf_counters.h"
 #include "video_core/buffer_cache/memory_tracker.h"
 #include "video_core/buffer_cache/region_definitions.h"
@@ -597,13 +599,33 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     return {arena, arena->Offset(device_addr)};
 }
 
+// nhlport smooth pack, job 2: NHLPORT_TC_PARALLEL_COPY=1 copies a texture of 1 MB or more from
+// game memory with a few helper threads beside the drawing thread (Common::ParallelCopy). Same
+// bytes, same order of work on the GPU; only the time the drawing thread spends copying changes.
+// Off by default; may take part in an NHLPORT_AB test.
+static bool ParallelCopyOn() {
+    static const int slot = AbSwitch::Slot("NHLPORT_TC_PARALLEL_COPY");
+    static const bool own = [] {
+        const char* env = std::getenv("NHLPORT_TC_PARALLEL_COPY");
+        return env && env[0] == '1';
+    }();
+    return AbSwitch::On(slot, own);
+}
+
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
     if (IsRegionGpuModified(device_addr, size)) {
         return ObtainBuffer(device_addr, size, false);
     }
     const auto staging = staging_pool.Request(size, VideoCore::MemoryType::HostUncached,
                                               instance.StorageMinAlignment());
-    memory->CopySparseMemory(device_addr, staging.mapped, staging.size);
+    if (staging.size >= (1u << 20) && ParallelCopyOn()) {
+        auto* const dest = staging.mapped;
+        Common::ParallelCopy::Run(staging.size, 16_KB, [&](u64 begin, u64 end) {
+            memory->CopySparseMemory(device_addr + begin, dest + begin, end - begin);
+        });
+    } else {
+        memory->CopySparseMemory(device_addr, staging.mapped, staging.size);
+    }
     staging.Flush();
     return {staging.buffer, staging.offset};
 }

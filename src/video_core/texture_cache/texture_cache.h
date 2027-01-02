@@ -16,6 +16,7 @@
 #include "common/slot_vector.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/texture_cache/blit_helper.h"
+#include "video_core/texture_cache/burst_probe.h"
 #include "video_core/perf_counters.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
@@ -446,6 +447,7 @@ private:
 
     /// Removes image from the cache and schedules it for deletion.
     void FreeImage(ImageId image_id) {
+        NoteFreeForProbe(slot_images[image_id]);
         {
             std::scoped_lock lk{slot_images[image_id].mutex};
             UntrackImage(image_id);
@@ -455,6 +457,8 @@ private:
     }
 
     void GarbageCollectImages(bool allow_downloads);
+    /// nhlport (burst probe): remembers an image that is freed, with its last content.
+    void NoteFreeForProbe(const Image& image);
     /// v0.9.5 GarbageCollectImages body, used when NHLPORT_VRAM_GC bit 0 is clear.
     void GarbageCollectImagesUpstream();
     void GarbageCollectSamplers();
@@ -511,6 +515,8 @@ private:
     u64 pressure_gc_samplers = 0;
     u64 critical_gc_samplers = 0;
     u64 gc_tick = 0;
+    std::mutex burst_mutex; ///< nhlport: FreeImage can run outside the GPU thread (unmap)
+    Burst::Probe burst_probe;
     Common::LRUCache<Image> image_lru_cache;
     Common::LRUCache<Sampler> sampler_lru_cache;
     const bool readback_linear_images;

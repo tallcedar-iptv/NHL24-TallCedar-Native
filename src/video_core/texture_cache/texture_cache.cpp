@@ -12,6 +12,7 @@
 #include <thread>
 #include <tuple>
 #include <xxhash.h>
+#include "common/ab_switch.h"
 #include "common/diag_log.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -32,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/keep_policy.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include <vulkan/vulkan_format_traits.hpp>
 #include <algorithm>
@@ -78,6 +80,61 @@ static u64 HashBackingMemory(VAddr virtual_addr, u64 size) {
     const u64 hash = XXH3_64bits_digest(state);
     XXH3_freeState(state);
     return hash;
+}
+
+// nhlport (burst probe): a cheap content fingerprint, 16 samples of 256 bytes spread over the image,
+// read the way HashBackingMemory reads (backing pages, no guest fault). Not a full hash: two
+// images that differ only between the samples look the same. Used for the log only.
+static u64 SampledFingerprint(VAddr virtual_addr, u64 size) {
+    static constexpr u64 GUEST_PAGE_BITS = Core::AddressSpace::Traits::PAGE_BITS;
+    static constexpr u64 GUEST_PAGE_SIZE = 1ULL << GUEST_PAGE_BITS;
+    const auto& backing_pages = Core::Memory::Instance()->GetAddressSpace().BackingPages();
+    u64 h = XXH3_64bits(&size, sizeof(size));
+    const u64 piece = std::min<u64>(256, size);
+    for (u64 i = 0; i < 16 && piece; ++i) {
+        const VAddr at = virtual_addr + (size > piece ? (size - piece) / 15 * i : 0);
+        u8 buf[256];
+        u64 done = 0;
+        while (done < piece) {
+            const VAddr a = at + done;
+            const u64 off = a & (GUEST_PAGE_SIZE - 1);
+            const u64 n = std::min<u64>(GUEST_PAGE_SIZE - off, piece - done);
+            if (auto* entry = backing_pages.find(a >> GUEST_PAGE_BITS); entry && *entry) {
+                std::memcpy(buf + done, *entry + off, n);
+            } else {
+                std::memset(buf + done, 0, n);
+            }
+            done += n;
+        }
+        h = XXH3_64bits_withSeed(buf, piece, h);
+    }
+    return h ? h : 1;
+}
+
+// nhlport smooth pack, job 2. NHLPORT_TC_KEEP_RETURN=1: the collector leaves the images used right
+// after the last returns to play alone while memory has room (keep_policy.h). Off by default;
+// may take part in an NHLPORT_AB test.
+static bool KeepReturnOn() {
+    static const int slot = AbSwitch::Slot("NHLPORT_TC_KEEP_RETURN");
+    static const bool own = [] {
+        const char* env = std::getenv("NHLPORT_TC_KEEP_RETURN");
+        return env && env[0] == '1';
+    }();
+    return AbSwitch::On(slot, own);
+}
+
+// The burst probe: on with the diagnostic log, off with NHLPORT_TC_BURST_LOG=0.
+static bool BurstLogOn() {
+    static const bool env_off = [] {
+        const char* env = std::getenv("NHLPORT_TC_BURST_LOG");
+        return env && env[0] == '0';
+    }();
+    return !env_off && Diag::Enabled();
+}
+
+static double ProbeSeconds() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
@@ -2591,6 +2648,14 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     Image& image = slot_images[image_id];
     image.tick_accessed_last = scheduler.CurrentTick();
     TouchImage(image);
+    // nhlport: remember the return to play right after which this image was used (KeepPolicy);
+    // done with the switch off too, so an A/B test can turn it on in the middle of a game.
+    if (const u32 mark = KeepPolicy::MarkFor(
+            VideoCore::Perf::return_epoch.load(std::memory_order_relaxed),
+            VideoCore::Perf::return_frame.load(std::memory_order_relaxed),
+            VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed))) {
+        image.keep_mark = mark;
+    }
 
     // If the image requested is a subresource of the image from cache record its location.
     if (view_mip > 0) {
@@ -2761,6 +2826,10 @@ void TextureCache::RefreshImage(Image& image) {
     RENDERER_TRACE;
     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
 
+    // nhlport burst probe: why this upload happens, read before the flags change below.
+    const ImageFlagBits flags_before = image.flags;
+    const bool cp_written_before = image.cp_written;
+
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
         False(image.flags & ImageFlagBits::CpuDirty)) {
         // The image size should be less than page size to be considered MaybeCpuDirty
@@ -2860,6 +2929,39 @@ void TextureCache::RefreshImage(Image& image) {
     Diag::C::tc_refresh_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
     const auto t_upload = timed ? UpClock::now() : UpClock::time_point{};
     runtime.UploadImage(&image, buffer, image_copies);
+    if (BurstLogOn()) {
+        const double now = ProbeSeconds();
+        Burst::Record rec;
+        rec.addr = image.info.guest_address;
+        rec.size = image.info.guest_size;
+        rec.width = image.info.size.width;
+        rec.height = image.info.size.height;
+        rec.format = static_cast<u32>(image.info.pixel_format);
+        rec.fp = SampledFingerprint(image.info.guest_address, image.info.guest_size);
+        std::scoped_lock lk{burst_mutex};
+        if (image.uploads == 0) {
+            rec.why = burst_probe.ClassifyNew(rec.addr, rec.size, now, &rec.freed_ago_s);
+        } else if (True(flags_before & ImageFlagBits::GpuDirty)) {
+            rec.why = Burst::Why::GpuWrite;
+        } else if (cp_written_before && True(flags_before & ImageFlagBits::CpuDirty)) {
+            rec.why = Burst::Why::CpWrite;
+        } else if (True(flags_before & ImageFlagBits::CpuDirty)) {
+            rec.why = Burst::Why::CpuWrite;
+        } else if (True(flags_before & ImageFlagBits::MaybeCpuDirty)) {
+            rec.why = Burst::Why::CpuMaybe;
+        }
+        const u64 frame = VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed);
+        Burst::Summary burst;
+        if (burst_probe.EndFrameIfNew(frame, burst)) {
+            Diag::Event("burst", Burst::FormatSummary(burst));
+            for (const auto& r : burst.records) {
+                Diag::Event("burst", Burst::FormatRecord(r));
+            }
+        }
+        burst_probe.Add(frame, rec, now);
+        image.upload_fp = rec.fp;
+    }
+    ++image.uploads;
     if (timed) {
         const auto t_end = UpClock::now();
         up_add(Diag::C::up_copy_ns, t_copy, t_detile);
@@ -3094,6 +3196,19 @@ static bool CanReclaimImage(const Image& image) {
     return true;
 }
 
+void TextureCache::NoteFreeForProbe(const Image& image) {
+    if (!BurstLogOn() || image.uploads == 0) {
+        return;
+    }
+    const u32 reason = VideoCore::Perf::last_free_reason;
+    const auto how = reason == VideoCore::Perf::FreeGc      ? Burst::Freed::Gc
+                     : reason == VideoCore::Perf::FreeUnmap ? Burst::Freed::Unmap
+                                                            : Burst::Freed::Other;
+    std::scoped_lock lk{burst_mutex};
+    burst_probe.NoteFree(image.info.guest_address, image.info.guest_size, image.upload_fp, how,
+                         ProbeSeconds());
+}
+
 void TextureCache::GarbageCollectImages(bool allow_downloads) {
     if (!VramReclaim::Enabled(VramReclaim::Superseded)) {
         // v0.9.5 behaviour: no Collected flag, no download queue, no edge hashes, 160/80/16 ticks.
@@ -3129,6 +3244,11 @@ void TextureCache::GarbageCollectImages(bool allow_downloads) {
         }
         if (True(image.flags & ImageFlagBits::Collected)) {
             return false;
+        }
+        if (KeepPolicy::Keep(KeepReturnOn(), image.keep_mark,
+                             VideoCore::Perf::return_epoch.load(std::memory_order_relaxed),
+                             memory_usage, critical_gc_memory)) {
+            return false; // used at a recent face-off and memory has room (NHLPORT_TC_KEEP_RETURN)
         }
         if (!allow_downloads && image.SafeToDownload()) {
             return false;

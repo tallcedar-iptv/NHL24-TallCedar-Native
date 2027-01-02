@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/ab_switch.h"
+#include "video_core/perf_counters.h"
 #include "common/diag_log.h"
 #include "common/assert.h"
 #include "common/elf_info.h"
@@ -144,8 +145,15 @@ s32 PS4_SYSV_ABI sceVideoOutRegisterBuffers(s32 handle, s32 startIndex, void* co
 s32 PS4_SYSV_ABI sceVideoOutSetFlipRate(s32 handle, s32 rate) {
     LOG_TRACE(Lib_VideoOut, "called");
     Diag::Eventf("videoout", "sceVideoOutSetFlipRate {} (0 = 60 Hz, 1 = 30 Hz, 2 = 20 Hz)", rate);
+    const s32 previous = driver->GetPort(handle)->flip_rate;
     driver->GetPort(handle)->flip_rate = rate;
     AbSwitch::OnFlipRate(rate);
+    if (rate == 0 && previous != 0) {
+        // nhlport: a return to play (the puck drop); the texture cache marks what it uses next.
+        VideoCore::Perf::return_frame.store(VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed),
+                                            std::memory_order_relaxed);
+        VideoCore::Perf::return_epoch.fetch_add(1, std::memory_order_relaxed);
+    }
     return ORBIS_OK;
 }
 
