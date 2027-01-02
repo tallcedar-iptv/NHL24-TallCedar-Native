@@ -10,7 +10,6 @@
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/host_passes/xfb_velocity_pass.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
-#include "video_core/renderer_vulkan/same_state_filter.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/xfb_capture.h"
@@ -205,7 +204,6 @@ private:
 
     bool attachment_feedback_loop{};
     bool needs_barrier{};
-    SameStateFilter same_state; ///< nhlport smooth pack, job 4a (NHLPORT_SKIP_SAME_STATE)
 };
 
 } // namespace Vulkan

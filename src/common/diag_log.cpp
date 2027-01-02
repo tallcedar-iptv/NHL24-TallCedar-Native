@@ -1356,7 +1356,7 @@ void Init() {
         }
         WriteLine(s, fmt::format("# a/b test (column {}):{} {}; not safe to change while running, left as set:{}",
                                  group == 0 ? "ab_side" : "ab_side2", names.empty() ? " none" : names,
-                                 ab.per_return ? std::string{"switch at every return to play"}
+                                 ab.per_return ? std::string{"switch 5 s after every return to play"}
                                                : fmt::format("switch every {:g} s", ab.period_s),
                                  rejected.empty() ? " none" : rejected));
     }

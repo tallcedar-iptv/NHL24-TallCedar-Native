@@ -14,7 +14,7 @@ side (a clock period, or one return to play), not a frame. The range is a 95% bo
 those stretches. With fewer than 4 stretches or 300 frames on a side it prints "cannot tell".
 A range that holds 0 prints "no difference" (with the range: a wide one means "not enough data").
 
-For a test that switches at every return to play, it also compares the worst frame in the first
+For a test that switches after every return to play (5 s later, so a replay and its face-off have one side), it also compares the worst frame in the first
 3 s after each return that lasts more than 8 s (the puck-drop freeze).
 """
 import bisect

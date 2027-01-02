@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/ab_switch.h"
 #include "common/diag_log.h"
 #include <algorithm>
 #include <array>
@@ -36,18 +35,6 @@
 #include "video_core/vram_reclaim.h"
 
 namespace Vulkan {
-
-// nhlport smooth pack, job 4a: NHLPORT_SKIP_SAME_STATE=1 leaves out a bindPipeline or
-// setVertexInputEXT that repeats exactly what the previous draw on this command buffer set
-// (same_state_filter.h). Off by default; may take part in an NHLPORT_AB test.
-static bool SkipSameStateOn() {
-    static const int slot = AbSwitch::Slot("NHLPORT_SKIP_SAME_STATE");
-    static const bool own = [] {
-        const char* env = std::getenv("NHLPORT_SKIP_SAME_STATE");
-        return env && env[0] == '1';
-    }();
-    return AbSwitch::On(slot, own);
-}
 
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
@@ -360,10 +347,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs_info, fetch_shader);
 
     const auto cmdbuf = scheduler.CommandBuffer();
-    if (same_state.NeedPipeline(SkipSameStateOn(), scheduler.CurrentTick(),
-                                reinterpret_cast<u64>(static_cast<VkPipeline>(pipeline->Handle())))) {
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
-    }
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
 
     bool capturing = false;
     const auto& gkey = pipeline->GetGraphicsKey();
@@ -427,7 +411,6 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
     if (capturing) {
         xfb_capture->End(cmdbuf);
-        ForgetBoundState(); // the capture may record other work between this draw and the next
     }
     DebugState.IncDrawCall();
 
@@ -495,10 +478,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     scheduler.BeginRendering(state);
 
     const auto cmdbuf = scheduler.CommandBuffer();
-    if (same_state.NeedPipeline(SkipSameStateOn(), scheduler.CurrentTick(),
-                                reinterpret_cast<u64>(static_cast<VkPipeline>(pipeline->Handle())))) {
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
-    }
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
 
     if (is_indexed) {
         ASSERT(sizeof(VkDrawIndexedIndirectCommand) == stride);
@@ -562,7 +542,6 @@ void Rasterizer::DispatchDirect() {
     pipeline->BindResources(set_writes, push_data);
 
     const auto cmdbuf = scheduler.CommandBuffer();
-    ForgetBoundState();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     cmdbuf.dispatch(cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
     DebugState.IncDispatch();
@@ -616,7 +595,6 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     pipeline->BindResources(set_writes, push_data);
 
     const auto cmdbuf = scheduler.CommandBuffer();
-    ForgetBoundState();
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
     cmdbuf.dispatchIndirect(buffer->Handle(), base);
     DebugState.IncDispatch();
@@ -812,12 +790,8 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline) {
 
     if (instance.IsVertexInputDynamicState()) {
         // Update current vertex inputs.
-        if (same_state.NeedVertexInput(SkipSameStateOn(), scheduler.CurrentTick(), bindings.data(),
-                                       bindings.size() * sizeof(bindings[0]), attributes.data(),
-                                       attributes.size() * sizeof(attributes[0]))) {
-            const auto cmdbuf = scheduler.CommandBuffer();
-            cmdbuf.setVertexInputEXT(bindings, attributes);
-        }
+        const auto cmdbuf = scheduler.CommandBuffer();
+        cmdbuf.setVertexInputEXT(bindings, attributes);
     }
 
     if (bindings.empty()) {

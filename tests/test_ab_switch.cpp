@@ -14,7 +14,7 @@ TEST(AbSwitch, UnsetMeansNoTest) {
 }
 
 TEST(AbSwitch, DefaultPeriodIs60Seconds) {
-    const Spec spec = ParseSpec("NHLPORT_SKIP_SAME_STATE");
+    const Spec spec = ParseSpec("NHLPORT_TC_PARALLEL_COPY");
     ASSERT_TRUE(spec.valid);
     EXPECT_EQ(spec.period_s, 60.0);
     EXPECT_FALSE(spec.per_return);
@@ -22,7 +22,7 @@ TEST(AbSwitch, DefaultPeriodIs60Seconds) {
 }
 
 TEST(AbSwitch, SeveralSwitchesAndSeconds) {
-    const Spec spec = ParseSpec("NHLPORT_SKIP_SAME_STATE, NHLPORT_GPU_THREAD_PRIORITY:30");
+    const Spec spec = ParseSpec("NHLPORT_TC_PARALLEL_COPY, NHLPORT_GPU_THREAD_PRIORITY:30");
     ASSERT_TRUE(spec.valid);
     EXPECT_EQ(spec.period_s, 30.0);
     EXPECT_EQ(spec.names.size(), 2u);
@@ -35,7 +35,7 @@ TEST(AbSwitch, PerReturnToPlay) {
 }
 
 TEST(AbSwitch, SwitchesReadOnceAreRejected) {
-    const Spec spec = ParseSpec("NHLPORT_MIP_MEMO,NHLPORT_STREAMED,NHLPORT_SKIP_SAME_STATE");
+    const Spec spec = ParseSpec("NHLPORT_MIP_MEMO,NHLPORT_STREAMED,NHLPORT_TC_PARALLEL_COPY");
     ASSERT_TRUE(spec.valid);
     EXPECT_EQ(spec.names.size(), 1u);
     EXPECT_EQ(spec.rejected.size(), 2u);
@@ -43,13 +43,13 @@ TEST(AbSwitch, SwitchesReadOnceAreRejected) {
 }
 
 TEST(AbSwitch, MalformedSecondsMeanNoTest) {
-    EXPECT_FALSE(ParseSpec("NHLPORT_SKIP_SAME_STATE:abc").valid);
-    EXPECT_FALSE(ParseSpec("NHLPORT_SKIP_SAME_STATE:0").valid);
-    EXPECT_FALSE(ParseSpec("NHLPORT_SKIP_SAME_STATE:-5").valid);
+    EXPECT_FALSE(ParseSpec("NHLPORT_TC_PARALLEL_COPY:abc").valid);
+    EXPECT_FALSE(ParseSpec("NHLPORT_TC_PARALLEL_COPY:0").valid);
+    EXPECT_FALSE(ParseSpec("NHLPORT_TC_PARALLEL_COPY:-5").valid);
 }
 
 TEST(AbSwitch, ClockSidesAlternate) {
-    Sides sides{ParseSpec("NHLPORT_SKIP_SAME_STATE:10")};
+    Sides sides{ParseSpec("NHLPORT_TC_PARALLEL_COPY:10")};
     sides.Tick(0.0);
     EXPECT_EQ(sides.Side(), 0);
     sides.Tick(9.99);
@@ -63,28 +63,43 @@ TEST(AbSwitch, ClockSidesAlternate) {
     EXPECT_EQ(sides.Side(), 0); // the clock decides, not the returns
 }
 
-TEST(AbSwitch, ReturnSidesAlternateOnlyOnRealReturns) {
+TEST(AbSwitch, SideChangesAfterTheFaceOffNotAtIt) {
     Sides sides{ParseSpec("NHLPORT_TC_KEEP_RETURN:play")};
-    EXPECT_EQ(sides.Side(), 0);
+    sides.Tick(0.0);
     sides.OnFlipRate(0); // first call of the game: not a return
+    sides.Tick(50.0);
     EXPECT_EQ(sides.Side(), 0);
-    sides.OnFlipRate(1); // cutscene
-    sides.OnFlipRate(0); // return to play 1
+    sides.OnFlipRate(1); // replay
+    sides.OnFlipRate(0); // face-off 1: still the side the replay ran with
+    sides.Tick(100.0);
+    sides.Tick(104.9);
+    EXPECT_EQ(sides.Side(), 0);
+    sides.Tick(105.0);
     EXPECT_EQ(sides.Side(), 1);
     sides.OnFlipRate(0); // same rate again: nothing
+    sides.Tick(130.0);
     EXPECT_EQ(sides.Side(), 1);
     sides.OnFlipRate(1);
-    sides.OnFlipRate(0); // return 2
+    sides.OnFlipRate(0); // face-off 2: replay and face-off both with the switch on
+    sides.Tick(200.0);
+    EXPECT_EQ(sides.Side(), 1);
+    sides.Tick(203.0);
+    sides.OnFlipRate(1);
+    sides.OnFlipRate(0); // another one before the change: the wait starts again
+    sides.Tick(204.0);
+    sides.Tick(206.0);
+    EXPECT_EQ(sides.Side(), 1);
+    sides.Tick(209.0);
     EXPECT_EQ(sides.Side(), 0);
-    EXPECT_EQ(sides.Returns(), 2u);
-    sides.Tick(1000.0); // the clock does not decide here
+    EXPECT_EQ(sides.Returns(), 3u);
+    sides.Tick(1000.0); // the clock alone changes nothing
     EXPECT_EQ(sides.Side(), 0);
 }
 
 TEST(AbSwitch, UnsetVariableKeepsOwnValues) {
     // This process runs without NHLPORT_AB (ctest does not set it).
     ASSERT_EQ(std::getenv("NHLPORT_AB"), nullptr);
-    const int slot = Slot("NHLPORT_SKIP_SAME_STATE");
+    const int slot = Slot("NHLPORT_TC_PARALLEL_COPY");
     EXPECT_EQ(slot, -1);
     EXPECT_TRUE(On(slot, true));
     EXPECT_FALSE(On(slot, false));
@@ -99,7 +114,7 @@ TEST(AbSwitch, UnsetVariableKeepsOwnValues) {
 
 TEST(AbSwitch, TwoGroupsRunSideBySide) {
     const auto groups = ParseGroups(
-        "NHLPORT_TC_KEEP_RETURN,NHLPORT_TC_PARALLEL_COPY:play;NHLPORT_SKIP_SAME_STATE,NHLPORT_GPU_THREAD_PRIORITY:60");
+        "NHLPORT_TC_KEEP_RETURN,NHLPORT_TC_PARALLEL_COPY:play;NHLPORT_GPU_THREAD_PRIORITY:60");
     ASSERT_EQ(groups.size(), 2u);
     EXPECT_TRUE(groups[0].valid);
     EXPECT_TRUE(groups[0].per_return);
@@ -107,14 +122,14 @@ TEST(AbSwitch, TwoGroupsRunSideBySide) {
     EXPECT_TRUE(groups[1].valid);
     EXPECT_FALSE(groups[1].per_return);
     EXPECT_EQ(groups[1].period_s, 60.0);
-    EXPECT_EQ(groups[1].names.size(), 2u);
+    EXPECT_EQ(groups[1].names.size(), 1u);
 }
 
 TEST(AbSwitch, SwitchInTwoGroupsStaysInTheFirst) {
-    const auto groups = ParseGroups("NHLPORT_SKIP_SAME_STATE:play;NHLPORT_SKIP_SAME_STATE:60");
+    const auto groups = ParseGroups("NHLPORT_TC_PARALLEL_COPY:play;NHLPORT_TC_PARALLEL_COPY:60");
     EXPECT_TRUE(groups[0].valid);
     EXPECT_FALSE(groups[1].valid);
-    const auto one = ParseGroups("NHLPORT_SKIP_SAME_STATE");
+    const auto one = ParseGroups("NHLPORT_TC_PARALLEL_COPY");
     EXPECT_TRUE(one[0].valid);
     EXPECT_FALSE(one[1].valid);
     EXPECT_FALSE(ParseGroups("")[0].valid);

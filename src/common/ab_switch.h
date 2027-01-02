@@ -5,7 +5,9 @@
 
 // nhlport: one game as a fair test. NHLPORT_AB=<switch>[,<switch>...][:<seconds>|:play] turns the
 // named switches off and on together, in turn: every <seconds> (60 by default), or with ":play"
-// at every return to play (the game sets 60 Hz again after 30 Hz). The side that is on goes into
+// kAfterReturn seconds after every return to play (the game sets 60 Hz again after 30 Hz). Not at
+// the return itself: keeping textures works during the replay before a face-off, so the side must
+// be the same from there until the freeze is over. The side that is on goes into
 // nhl24_frames.csv (column ab_side: -1 no test, 0 off, 1 on). A second group after ';' runs its
 // own test beside the first (column ab_side2), e.g. "A,B:play;C:60". Unset, every switch keeps its
 // own value. Only switches that are safe to change while the game runs take part (kLiveSwitches);
@@ -23,8 +25,6 @@ inline constexpr std::string_view kLiveSwitches[] = {
     "NHLPORT_TC_KEEP_RETURN",
     "NHLPORT_TC_PARALLEL_COPY",
     "NHLPORT_GPU_THREAD_PRIORITY",
-    "NHLPORT_SKIP_SAME_STATE",
-    "NHLPORT_TC_MEMO_REGION",
 };
 
 struct Spec {
@@ -39,6 +39,8 @@ struct Spec {
 Spec ParseSpec(std::string_view value);
 
 inline constexpr int kGroups = 2;
+/// ":play": seconds after a return to play before the side changes (the face-off is over by then).
+inline constexpr double kAfterReturn = 5.0;
 /// Parses the whole value: up to kGroups groups split by ';'. A switch named in two groups stays
 /// in the first.
 std::vector<Spec> ParseGroups(std::string_view value);
@@ -64,6 +66,8 @@ private:
     std::atomic<int> side{0};
     std::atomic<int> last_rate{-1};
     std::atomic<unsigned> returns{0};
+    unsigned seen_returns = 0;    ///< Tick only
+    double change_at = -1.0;      ///< Tick only: when the side changes, or -1
 };
 
 /// Which group runs this switch (0 or 1), or -1 (not listed, or NHLPORT_AB unset).

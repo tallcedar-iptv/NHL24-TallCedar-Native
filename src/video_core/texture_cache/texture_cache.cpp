@@ -123,18 +123,6 @@ static bool KeepReturnOn() {
     return AbSwitch::On(slot, own);
 }
 
-// nhlport smooth pack, job 4b: NHLPORT_TC_MEMO_REGION=1 keeps the exact-match memo of FindImage
-// valid while nothing changed in the lookup's own region (region_memo.h). Off by
-// default; may take part in an NHLPORT_AB test.
-static bool MemoRegionOn() {
-    static const int slot = AbSwitch::Slot("NHLPORT_TC_MEMO_REGION");
-    static const bool own = [] {
-        const char* env = std::getenv("NHLPORT_TC_MEMO_REGION");
-        return env && env[0] == '1';
-    }();
-    return AbSwitch::On(slot, own);
-}
-
 // The burst probe: on with the diagnostic log, off with NHLPORT_TC_BURST_LOG=0.
 static bool BurstLogOn() {
     static const bool env_off = [] {
@@ -2533,14 +2521,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     const bool on_gpu_thread =
         std::this_thread::get_id() == liverpool->GetGpuCommandProcessorThread();
     const u64 generation = image_set_generation.load(std::memory_order_acquire);
-    // nhlport job 4b: with NHLPORT_TC_MEMO_REGION=1 an entry is valid while no image was added or
-    // removed in its own 2 MB regions; otherwise while no image changed anywhere (1.1.8).
-    const bool memo_region = MemoRegionOn();
-    // Read before the region walk, like the generation: an image added meanwhile makes it stale.
-    const u64 region_stamp = region_gen.Stamp(info.guest_address, info.guest_size);
-    const bool match_valid = on_gpu_thread &&
-                             (memo_region ? match.region_stamp == region_stamp && match.region_stamp != 0
-                                          : match.generation == generation) &&
+    const bool match_valid = on_gpu_thread && match.generation == generation &&
                              match.guest_address == info.guest_address &&
                              match.guest_size == info.guest_size && match.size == info.size &&
                              match.pixel_format == info.pixel_format && match.type == info.type &&
@@ -2607,7 +2588,6 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             .type = info.type,
             .exact_fmt = exact_fmt,
             .generation = generation,
-            .region_stamp = region_stamp,
             .image_id = image_id,
         };
     }
@@ -3019,7 +2999,6 @@ void TextureCache::RegisterImage(ImageId image_id) {
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
     ++image_set_generation;
-    region_gen.Bump(image.info.guest_address, image.info.guest_size);
     VideoCore::Perf::tc_images.fetch_add(1, std::memory_order_relaxed);
     VideoCore::Perf::tc_created.fetch_add(1, std::memory_order_relaxed);
     if (VideoCore::Perf::draw_trace.load(std::memory_order_relaxed)) {
@@ -3049,7 +3028,6 @@ void TextureCache::UnregisterImage(ImageId image_id) {
                "Trying to unregister an already unregistered image");
     image.flags &= ~ImageFlagBits::Registered;
     ++image_set_generation;
-    region_gen.Bump(image.info.guest_address, image.info.guest_size);
     VideoCore::Perf::tc_images.fetch_sub(1, std::memory_order_relaxed);
     if (VideoCore::Perf::draw_trace.load(std::memory_order_relaxed)) {
         const auto& i = image.info;

@@ -113,7 +113,17 @@ std::vector<Spec> ParseGroups(std::string_view value) {
 }
 
 void Sides::Tick(double now_s) noexcept {
-    if (per_return || now_s < 0) {
+    if (now_s < 0) {
+        return;
+    }
+    if (per_return) {
+        if (const unsigned n = returns.load(std::memory_order_relaxed); n != seen_returns) {
+            seen_returns = n;
+            change_at = now_s + kAfterReturn; // a second return meanwhile starts the wait again
+        } else if (change_at >= 0 && now_s >= change_at) {
+            change_at = -1.0;
+            side.store(1 - Side(), std::memory_order_relaxed);
+        }
         return;
     }
     const auto segment = static_cast<unsigned long long>(now_s / period_s);
@@ -125,8 +135,7 @@ void Sides::OnFlipRate(int rate) noexcept {
     if (!per_return || rate != 0 || previous <= 0) {
         return;
     }
-    const unsigned n = returns.fetch_add(1, std::memory_order_relaxed) + 1;
-    side.store(static_cast<int>(n & 1), std::memory_order_relaxed);
+    returns.fetch_add(1, std::memory_order_relaxed);
 }
 
 int Slot(std::string_view name) {

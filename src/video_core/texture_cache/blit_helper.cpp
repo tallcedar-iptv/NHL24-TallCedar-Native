@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "video_core/renderer_vulkan/same_state_filter.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -124,7 +123,6 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
         CreateColorToMSDepthPipeline(key);
         it = --color_to_ms_depth_pl.end();
     }
-    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *it->second);
 
     const vk::Viewport viewport = {
@@ -226,7 +224,6 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
         CreateMsCopyPipeline(key);
         it = --ms_image_copy_pl.end();
     }
-    ::Vulkan::ForgetBoundState(); // nhlport: the next draw binds its state again
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *it->second);
 
     const vk::Viewport viewport = {
