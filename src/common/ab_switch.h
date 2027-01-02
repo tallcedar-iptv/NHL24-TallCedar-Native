@@ -24,6 +24,7 @@ inline constexpr std::string_view kLiveSwitches[] = {
     "NHLPORT_TC_PARALLEL_COPY",
     "NHLPORT_GPU_THREAD_PRIORITY",
     "NHLPORT_SKIP_SAME_STATE",
+    "NHLPORT_TC_MEMO_REGION",
 };
 
 struct Spec {

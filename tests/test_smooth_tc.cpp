@@ -268,3 +268,31 @@ TEST(BurstProbe, SummaryLineFormat) {
               "gpu frame 1000: 80 images 250 MB; MB by reason: new-after-gc 240 cpu-write 10; same "
               "content uploaded in the last 300 s: 240 MB in 77 images");
 }
+
+// ---- job 4b: the region memo ----
+#include "video_core/texture_cache/region_memo.h"
+
+TEST(RegionMemo, StaysValidWhenAnotherRegionChanges) {
+    auto* g = new VideoCore::RegionGenerations; // 16 KB: not on the stack
+    g->Bump(0x10000000, 4u << 20); // a texture registered at 256 MB
+    const uint64_t jersey = g->Stamp(0x10000000, 4u << 20);
+    EXPECT_NE(jersey, 0u);
+    for (int i = 0; i < 100; ++i) {
+        g->Bump(0x40000000 + uint64_t(i) * (8u << 20), 1u << 20); // the collector frees far away
+    }
+    // A collision of the 4096 buckets may still make it stale; these addresses do not collide.
+    EXPECT_EQ(g->Stamp(0x10000000, 4u << 20), jersey) << "memo survives changes elsewhere";
+    delete g;
+}
+
+TEST(RegionMemo, AnyChangeInsideTheRegionMakesItStale) {
+    auto* g = new VideoCore::RegionGenerations;
+    g->Bump(0x10000000, 4u << 20);
+    const uint64_t s = g->Stamp(0x10000000, 4u << 20);
+    g->Bump(0x10000000 + (3u << 20), 4096); // a new image in the last MB of the region
+    EXPECT_NE(g->Stamp(0x10000000, 4u << 20), s);
+    const uint64_t s2 = g->Stamp(0x10000000, 4u << 20);
+    g->Bump(0x0ff00000, 2u << 20); // one that starts before and reaches into it
+    EXPECT_NE(g->Stamp(0x10000000, 4u << 20), s2);
+    delete g;
+}

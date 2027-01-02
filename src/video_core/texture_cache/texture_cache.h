@@ -17,6 +17,7 @@
 #include "shader_recompiler/resource.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/burst_probe.h"
+#include "video_core/texture_cache/region_memo.h"
 #include "video_core/perf_counters.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
@@ -494,10 +495,12 @@ private:
         AmdGpu::ImageType type{};
         bool exact_fmt{};
         u64 generation{};
+        u64 region_stamp{}; ///< nhlport: region_gen.Stamp() of the lookup, read before its walk
         ImageId image_id{};
     };
     /// Recent lookups that had a single exact match, so repeated binds can skip the region walk.
     std::array<ExactMatch, 1024> exact_matches{};
+    RegionGenerations region_gen; ///< nhlport smooth pack, job 4b (region_memo.h)
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
     BlitHelper blit_helper;
